@@ -100,6 +100,11 @@ impl Palette {
             .border(Border { color: self.border, width: 1.0, radius: 0.0.into() })
     }
 
+    pub fn icon_placeholder(self) -> container::Style {
+        container::Style::default().background(self.surface)
+            .border(Border { color: self.border, width: 1.0, radius: 5.0.into() })
+    }
+
     pub fn divider(self) -> container::Style {
         container::Style::default().background(self.border)
     }

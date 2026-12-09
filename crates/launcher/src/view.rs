@@ -1,12 +1,12 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
 use crate::app::{Message, SEARCH_ID};
-use crate::theme::LauncherTheme;
-use iced::widget::{Column, Id, button, column, container, row, text, text_input};
+use crate::{icons::IconCache, theme::LauncherTheme};
+use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
 use iced::{Alignment, Element, Length};
-use oml_core::Search;
+use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
 
-pub fn launcher<'a>(search: &'a Search, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a str>) -> Element<'a, Message> {
+pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a str>) -> Element<'a, Message> {
     let p = theme.palette;
     let search_field = text_input("Search applications…", search.query())
         .id(Id::new(SEARCH_ID))
@@ -16,7 +16,7 @@ pub fn launcher<'a>(search: &'a Search, theme: &'a LauncherTheme, scanning: bool
         .width(Length::Fill)
         .style(move |_, status| p.input(status));
 
-    let range = search.visible_range(6);
+    let range = search.visible_range(VISIBLE_RESULTS);
     let heading = if launching { "Launching application…" }
         else if scanning && search.catalogue_count() == 0 { "Discovering applications…" }
         else if scanning { "Refreshing applications…" }
@@ -47,16 +47,31 @@ pub fn launcher<'a>(search: &'a Search, theme: &'a LauncherTheme, scanning: bool
         let Some(entry) = search.result(index) else { continue };
         let selected = search.selected_index() == Some(index);
         let title_color = if selected { p.selection_text } else { p.foreground };
-        let marker = if selected { "›" } else { " " };
+        let icon: Element<'a, Message> = match icons.get(&entry.path) {
+            Some(handle) => image(handle.clone()).width(30).height(30).into(),
+            None => {
+                let initial = entry.name.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
+                container(text(initial).size(15).color(p.muted))
+                    .width(30).height(30).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center)
+                    .style(move |_| p.icon_placeholder()).into()
+            }
+        };
+        let spans = highlighted_name(&entry.name, search.match_indices(index), 54)
+            .into_iter().map(|(value, matched)| span::<(), _>(value).color(if matched { p.accent_bright } else { title_color }))
+            .collect::<Vec<_>>();
+        let name = rich_text(spans).size(16);
+        let mut labels = column![name].width(Length::Fill);
+        if !entry.description.trim().is_empty() {
+            labels = labels.push(text(shorten(&entry.description, 65)).size(11).color(p.muted));
+        }
         let content = row![
-            text(marker).size(21).color(p.accent_bright).width(14),
-            text(shorten(&entry.name, 34)).size(16).color(title_color),
-            text(shorten(&entry.description, 38)).size(12).color(p.muted).width(Length::Fill),
-            text("Application").size(12).color(p.secondary),
+            icon,
+            labels,
+            text(if selected { "↵" } else { "" }).size(15).color(p.accent_bright).width(18),
         ].align_y(Alignment::Center).spacing(10);
         results = results.push(button(content)
             .width(Length::Fill)
-            .height(38)
+            .height(46)
             .padding([4, 9])
             .style(move |_, status| p.result(selected, status))
             .on_press_maybe((!launching).then_some(Message::ActivateRow(entry.path.clone()))));

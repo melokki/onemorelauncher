@@ -10,6 +10,14 @@ workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = { version = "=0.8.0", default-features = false }
 plist = { version = "1", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData"] }
+image = { workspace = true, features = ["tiff"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+freedesktop-icons = "0.4"
+image = { workspace = true, features = ["png"] }
 
 [dependencies]
 oml-core.workspace = true

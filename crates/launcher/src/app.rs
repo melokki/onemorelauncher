@@ -1,10 +1,11 @@
-use crate::theme::LauncherTheme;
+use crate::{icons::IconCache, theme::LauncherTheme};
 use crate::view;
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Id, operation};
-use iced::{Element, Event, Size, Subscription, Task, Theme, event, window};
-use oml_core::Search;
+use iced::{Element, Event, Size, Subscription, Task, Theme, event, mouse, window};
+use oml_core::{Search, VISIBLE_RESULTS};
+use oml_platform::icons::{self, IconPixels};
 use oml_platform::{Command, applications::{self, Catalogue}};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -25,6 +26,8 @@ pub enum Message {
     QueryChanged(String),
     MoveUp(window::Id),
     MoveDown(window::Id),
+    Scroll(window::Id, mouse::ScrollDelta),
+    IconsLoaded(Vec<PathBuf>, Result<Vec<Option<IconPixels>>, String>),
     Activate(window::Id),
     ActivateRow(PathBuf),
     ApplicationsLoaded(Result<Catalogue, String>),
@@ -41,6 +44,9 @@ enum WindowState {
 
 struct App {
     search: Search,
+    icons: IconCache,
+    icons_pending: bool,
+    scroll_pixels: f32,
     theme: LauncherTheme,
     window: WindowState,
     wants_window: bool,
@@ -128,6 +134,9 @@ impl App {
         }
         let mut app = Self {
             search: Search::default(),
+            icons: IconCache::default(),
+            icons_pending: false,
+            scroll_pixels: 0.0,
             theme,
             window: WindowState::Hidden,
             wants_window: visible,
@@ -158,12 +167,13 @@ impl App {
         match (self.window, self.wants_window) {
             (WindowState::Hidden, true) => {
                 self.search.reset();
+                self.scroll_pixels = 0.0;
                 self.notice = None;
                 let refresh = self.refresh_if_stale();
                 self.has_focus = false;
                 self.requested_at = self.metrics.then(Instant::now);
                 let (id, task) = window::open(window::Settings {
-                    size: Size::new(620.0, 400.0),
+                    size: Size::new(620.0, 448.0),
                     position: window::Position::Centered,
                     decorations: false,
                     resizable: false,
@@ -214,7 +224,46 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        Task::batch([task, self.load_visible_icons()])
+    }
+
+    fn load_visible_icons(&mut self) -> Task<Message> {
+        if !matches!(self.window, WindowState::Visible(_)) || !self.wants_window || self.icons_pending {
+            return Task::none();
+        }
+        let mut missing = Vec::new();
+        for index in self.search.visible_range(VISIBLE_RESULTS) {
+            if let Some(app) = self.search.result(index) && !self.icons.touch(&app.path) {
+                missing.push(app.path.clone());
+            }
+        }
+        if missing.is_empty() { return Task::none(); }
+        // At most one short-lived worker, at most six icons per request. A query
+        // change never schedules another worker until this one has completed.
+        self.icons_pending = true;
+        let paths = missing.clone();
+        background("oml-icons", move || Ok(paths.iter().map(|path| icons::load(path)).collect()),
+            move |result| Message::IconsLoaded(missing, result))
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::IconsLoaded(paths, result) => {
+                self.icons_pending = false;
+                match result {
+                    Ok(loaded) => for (path, icon) in paths.into_iter().zip(loaded) { self.icons.insert(path, icon); },
+                    Err(error) => {
+                        eprintln!("Icon worker failed: {error}");
+                        // Cache misses too, avoiding an immediate retry loop.
+                        for path in paths { self.icons.insert(path, None); }
+                    }
+                }
+                if self.metrics {
+                    println!("[metrics] icon cache: {}/{} entries", self.icons.len(), crate::icons::CACHE_LIMIT);
+                }
+                Task::none()
+            }
             Message::ApplicationsLoaded(result) => {
                 self.scanning = false;
                 let started = self.scan_started.take();
@@ -323,6 +372,7 @@ impl App {
             Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) => {
                 let start = self.metrics.then(Instant::now);
                 self.notice = None;
+                self.scroll_pixels = 0.0;
                 self.search.set_query(query);
                 if let Some(start) = start {
                     println!("[metrics] application filter: {:.3} ms · {} results", start.elapsed().as_secs_f64() * 1000.0, self.search.result_count());
@@ -335,6 +385,22 @@ impl App {
             }
             Message::MoveDown(id) if self.is_visible(id) => {
                 self.search.move_down();
+                Task::none()
+            }
+            Message::Scroll(id, delta) if self.is_visible(id) => {
+                let rows = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => {
+                        self.scroll_pixels = 0.0;
+                        -y.round().clamp(-6.0, 6.0) as i32
+                    }
+                    mouse::ScrollDelta::Pixels { y, .. } => {
+                        self.scroll_pixels += -y;
+                        let rows = (self.scroll_pixels / 44.0).trunc().clamp(-6.0, 6.0) as i32;
+                        if rows != 0 { self.scroll_pixels %= 44.0; }
+                        rows
+                    }
+                };
+                self.search.scroll_rows(rows);
                 Task::none()
             }
             Message::Activate(id) if self.is_visible(id) => self.activate(),
@@ -353,7 +419,7 @@ impl App {
     }
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
-        view::launcher(&self.search, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref())
+        view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref())
     }
 
     fn theme(&self, _: window::Id) -> Theme { self.theme.iced() }
@@ -373,6 +439,7 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         Event::Window(window::Event::CloseRequested) => Some(Message::Dismiss(id)),
         Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
         Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+        Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Message::Scroll(id, delta)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, repeat, .. }) if modifiers.is_empty() => {
             match key {
                 Named::ArrowUp => Some(Message::MoveUp(id)),

@@ -1,6 +1,7 @@
 //! Desktop activation and single-instance transport. No GUI dependencies.
 
 pub mod ipc;
+pub mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

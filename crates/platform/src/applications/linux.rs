@@ -150,3 +150,33 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// Icon belongs to the main desktop entry, not one of its action groups.
+pub(super) fn icon_name(path: &Path) -> Option<String> {
+    let source = fs::read_to_string(path).ok()?;
+    icon_name_from_source(&source)
+}
+
+fn icon_name_from_source(source: &str) -> Option<String> {
+    let mut in_entry = false;
+    for line in source.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            if in_entry { break; }
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry && let Some((key, value)) = line.split_once('=') && key.trim() == "Icon" {
+            return Some(unescape(value.trim())).filter(|name| !name.is_empty());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    #[test]
+    fn reads_main_icon_only() {
+        assert_eq!(icon_name_from_source("[Desktop Entry]\nIcon=example\n[Desktop Action A]\nIcon=other"), Some("example".into()));
+        assert_eq!(icon_name_from_source("[Desktop Entry]\nName=Example\n[Desktop Action A]\nIcon=other"), None);
+    }
+}

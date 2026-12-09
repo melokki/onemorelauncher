@@ -107,7 +107,7 @@ ps -o pid,rss,%cpu,comm -p 12345
 
 Measure visible and dismissed states after settling; do not quit before measuring. RSS is in KiB; divide by 1024 for MiB. On macOS also check physical footprint using Activity Monitor. Use `top` or Activity Monitor for CPU over time. Compare after several reopen cycles.
 
-Use `just toggle` to measure warm reopen without Cargo invocation. Metrics report open task completion, not first paint, and application filtering time, not end-to-end rendering or fuzzy search. Discovery timing includes worker scheduling and delivery of the completed catalogue. No search text is logged in metrics.
+Use `just toggle` to measure warm reopen without Cargo invocation. Metrics report open task completion, not first paint, and application filtering time (including fuzzy matching), not end-to-end rendering. Discovery timing includes worker scheduling and delivery of the completed catalogue. No search text is logged in metrics.
 
 ```sh
 time cargo build --release -p one-more-launcher
@@ -117,7 +117,7 @@ just deps
 
 For a clean compile benchmark use a fresh target directory: `time cargo build --release -p one-more-launcher --target-dir target/baseline-clean`. Re-run in the same directory for an unchanged build; make a small source edit and rebuild for incremental timing. Record OS, Rust version, CPU and cache state. Don't clear the global Cargo cache.
 
-Targets (not verified): idle RSS <=25 MiB, active RSS <=50 MiB, warm opening <=50 ms (ultimately first paint), cached search <=5 ms, release binary <=15 MiB. Verify WGPU isn't enabled.
+Targets (not verified for Batch 4): idle memory <=25 MiB, active memory <=50 MiB (macOS physical footprint via `vmmap -summary PID`; Linux RSS/PSS recorded separately), warm opening <=50 ms (ultimately first paint), cached search <=5 ms, release binary <=15 MiB. Verify WGPU isn't enabled.
 
 ## Manual acceptance checks
 
@@ -133,19 +133,19 @@ CI is configured for Linux and macOS. New platform tests cover command encoding,
 
 ## Structure
 
-- `oml-core`: dependency-free application catalogue, ranked substring search and bounded selection viewport.
+- `oml-core`: application catalogue, nucleo fuzzy matching, grapheme-aware match highlighting and bounded selection viewport.
 - `oml-platform`: standard-library IPC, application discovery and launch, plus macOS-only hotkey and plist integrations.
 - `one-more-launcher`: Iced daemon, lifecycle, views, and theme adapter.
 - `themes/`: semantic palettes.
 
-Next: fuzzy matching and application icons. No SQLite, clipboard monitoring, background indexing, or plugin infrastructure yet.
+Next: recent/frequent application ranking. No SQLite, clipboard monitoring, background indexing, or plugin infrastructure yet.
 
 ## Application discovery (Batch 3)
 
 - macOS: scans `~/Applications`, `/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and `/Network/Applications` (bounded depth; no recursive traversal inside app bundles). Reads XML and binary Info.plist using the macOS-only `plist` crate. Deduplicates bundle IDs, prioritizes user applications, excludes background-only and non-APPL bundles. Launches the exact discovered path with `/usr/bin/open -a`. This is not a full Launch Services or Spotlight catalogue; apps in other locations, Finder aliases and localized InfoPlist.strings are not covered yet.
 - Linux: searches XDG application directories in precedence order, with Flatpak and Snap export directories as fallbacks. Handles desktop file IDs, Hidden, NoDisplay, OnlyShowIn, NotShowIn, TryExec, common locale fallback and basic desktop-entry escaping. Only Application entries with Exec or DBusActivatable are included. Launches via `gio launch /absolute/path.desktop` (GIO CLI, supplied by `libglib2.0-bin` on Pop!_OS). This deliberately delegates Exec field codes, quoting, terminal launch and D-Bus activation to GIO instead of building a shell command. Actual window activation depends on desktop/Wayland behavior. This is a limited metadata parser, not a complete freedesktop implementation.
 - Startup performs one scan off the UI thread, including when started hidden. Reopening after 30 seconds triggers an asynchronous refresh; existing results remain available. No timer, polling, filesystem watcher or on-disk database. To force a fresh scan immediately, quit and restart. Missing directories are normal; unreadable entries/directories are counted in diagnostics.
-- Search uses cached lowercase names and metadata. Exact names rank ahead of prefixes, then substrings, then metadata matches; no fuzzy typo tolerance yet. Blank search is alphabetical. Only six result widgets are constructed; arrow navigation wraps across the entire filtered list. Mouse wheel scrolling and icons are deferred. Search refresh preserves the query and selected application where possible.
+- Search refresh preserves the query and selected application where possible. Batch 4 extends search and result rendering as described below.
 - A launch runs on a short-lived worker; duplicate activation is blocked while pending. Success means the desktop launch helper accepted the request, not that the app finished starting. Search text is never evaluated or passed to a shell. Desktop entry files themselves are executable configuration and should come from trusted application installations.
 
 ### Batch 3 acceptance checks
@@ -159,3 +159,32 @@ Next: fuzzy matching and application icons. No SQLite, clipboard monitoring, bac
 7. Check the `application discovery` and `application filter` metrics and measure active/idle RSS using the printed PID while the daemon is still running. Compare release binary size with Batch 1 (5.3 MB on the user's Mac).
 
 Tests cover core search ranking, selection preservation, bounded viewport and empty results; Linux desktop metadata and masking; macOS XML/binary plist parsing. Native launching is a manual check, not an automated test. This batch was prepared against Batch 2 plus the Control+Shift+Space patch. No Cargo.lock was generated here; regenerate locally and commit the updated lockfile.
+
+
+## Search and application icons (Batch 4)
+
+- `nucleo-matcher` ranks non-contiguous name matches. Exact names, name prefixes and contiguous name matches stay ahead of fuzzy names; keyword/description matches remain available below name matches. Input is treated as ordinary text, not a query DSL. Matching is not spell correction. Blank search stays alphabetical until usage ranking is implemented.
+- Matching name fragments are highlighted in the existing Forgejo bright-accent color. Highlighting uses grapheme boundaries; text is truncated safely. Metadata-only matches have no name highlights. Native icons occupy 30 logical pixels, with a two-line result layout. The window is now 620×448 logical pixels to fit six rows.
+- Mouse wheel and trackpad gestures move the selection and bounded viewport; wheel navigation clamps at the ends. Arrow keys still wrap. No scrollbar or list of hundreds of widgets. Scroll events anywhere in the launcher window navigate results.
+- macOS icons: NSWorkspace's iconForFile on a short-lived worker, with a local autorelease pool and TIFF decoding. Linux icons: the main desktop entry's Icon field, GTK settings when available, freedesktop lookup and export fallbacks. PNG is decoded directly; SVG is optional via the system `rsvg-convert` (`sudo apt install librsvg2-bin` if desired on Pop!_OS). XPM and unusual icon formats, complete COSMIC theme detection and live icon updates are not implemented. Missing or unsupported icons render a themed initial placeholder. Icon failures are nonfatal.
+- Only visible results request icons, never a full catalogue preload. At most one icon worker processes at most six paths at once. Results are associated with their exact application path, including if the query changes while loading. A 48-entry LRU retains RGBA thumbnails at no more than 64×64 pixels, including negative entries. Maximum raw retained pixel payload: 48 × 64 × 64 × 4 = 786432 bytes (0.75 MiB); this excludes renderer copies, OS caches, matcher state and temporary decoding allocations. Cache entries remain until eviction or daemon restart. No persistent icon cache, new background service, or polling timer.
+- Iced uses `image-without-codecs` with software rendering. Only PNG (Linux) or TIFF (macOS) codecs are directly enabled on each target; no default image codecs or WGPU requested. AppKit bindings are macOS-only; freedesktop lookup is Linux-only. Workspace-wide unsafe-code prohibition remains intact.
+
+### Batch 4 validation
+
+```sh
+just fmt
+just check
+just test
+just lint
+just bench-search
+just bench
+```
+
+1. Search for `gsty` (Ghostty), `ffx` (Firefox) or `vsc` (Visual Studio Code) if installed; check name match highlights and ranking. Exact names should beat fuzzy ones. Try metadata search, empty search and no matches.
+2. Scroll over the list, navigate using arrows, and activate via Enter or click. Quickly change the query while icons are loading; verify icons and launches correspond to the displayed app. Test light/dark commands and reopen repeatedly.
+3. Check `[metrics] icon cache` never exceeds 48; inspect the `application filter` duration. Run `just bench-search` for 900 synthetic samples across 256 apps, independent of GUI timing. This is not a benchmark of actual installed applications or first paint.
+4. On macOS, use `vmmap -summary <printed PID>` in a separate terminal while visible, then dismissed. On Linux, compare RSS and PSS if available. Compare release size with 5.8 MB and previously measured macOS physical footprint 9.64 MiB (prior run, window state not established). The cache payload bound is not a total-memory guarantee.
+5. Missing Linux SVG conversion falls back to initial placeholders. To test SVG support, install `librsvg2-bin` if needed and restart the daemon. Do not install any extra package on macOS.
+
+This patch was generated against the original Batch 3 source. Compilation, native icon rendering and performance have not been verified in the artifact creation environment. Update and commit Cargo.lock after local checks.

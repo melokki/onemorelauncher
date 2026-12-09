@@ -58,3 +58,8 @@ fn children(path: &Path, warnings: &mut usize) -> Vec<std::path::PathBuf> {
     paths.sort();
     paths
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_icon_name(path: &Path) -> Option<String> {
+    linux::icon_name(path)
+}

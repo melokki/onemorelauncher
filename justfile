@@ -37,3 +37,7 @@ status:
 
 quit:
     ./target/release/one-more-launcher quit
+
+# Repeatable core-only search benchmark, independent of desktop rendering.
+bench-search:
+    cargo run --release -p oml-core --example search_bench

@@ -1,5 +1,9 @@
 //! UI-independent application catalogue, filtering and selection.
-use std::{ops::Range, path::PathBuf};
+use std::{cmp::Reverse, ops::Range, path::PathBuf};
+use nucleo_matcher::{Config, Matcher, Utf32Str, pattern::{AtomKind, CaseMatching, Normalization, Pattern}};
+use unicode_segmentation::UnicodeSegmentation;
+
+pub const VISIBLE_RESULTS: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Application {
@@ -16,18 +20,26 @@ struct IndexedApplication {
     searchable: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
+struct Match {
+    catalogue_index: usize,
+    indices: Vec<u32>,
+}
+
+#[derive(Default)]
 pub struct Search {
     query: String,
     catalogue: Vec<IndexedApplication>,
-    results: Vec<usize>,
+    results: Vec<Match>,
+    matcher: Option<Matcher>,
     selected: Option<usize>,
 }
 
 impl Search {
     pub fn replace_catalogue(&mut self, applications: Vec<Application>) {
         let previous = self.selected().map(|app| app.path.clone());
-        self.catalogue = applications.into_iter().map(|app| {
+        self.catalogue = applications.into_iter().map(|mut app| {
+            app.name = app.name.replace(['\n', '\r', '\t'], " ");
             let name = app.name.to_lowercase();
             let searchable = format!("{} {} {}", name, app.description, app.keywords).to_lowercase();
             IndexedApplication { app, name, searchable }
@@ -35,7 +47,7 @@ impl Search {
         self.catalogue.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.app.path.cmp(&b.app.path)));
         self.refilter();
         if let Some(path) = previous
-            && let Some(index) = self.results.iter().position(|&i| self.catalogue[i].app.path == path)
+            && let Some(index) = self.results.iter().position(|result| self.catalogue[result.catalogue_index].app.path == path)
         {
             self.selected = Some(index);
         }
@@ -46,7 +58,7 @@ impl Search {
     pub fn catalogue_count(&self) -> usize { self.catalogue.len() }
     pub fn selected_index(&self) -> Option<usize> { self.selected }
     pub fn result(&self, index: usize) -> Option<&Application> {
-        self.results.get(index).map(|&i| &self.catalogue[i].app)
+        self.results.get(index).map(|result| &self.catalogue[result.catalogue_index].app)
     }
     pub fn selected(&self) -> Option<&Application> { self.selected.and_then(|i| self.result(i)) }
 
@@ -55,21 +67,50 @@ impl Search {
         self.refilter();
     }
 
+    pub fn match_indices(&self, index: usize) -> &[u32] {
+        self.results.get(index).map_or(&[], |result| result.indices.as_slice())
+    }
+
     fn refilter(&mut self) {
-        let needle = self.query.trim().to_lowercase();
+        let query = self.query.trim();
+        let needle = query.to_lowercase();
         self.results.clear();
-        // Exact names first, then prefixes, then other name matches, then metadata.
-        let mut matches: Vec<(u8, usize)> = self.catalogue.iter().enumerate().filter_map(|(i, entry)| {
-            let rank = if needle.is_empty() || entry.name == needle { 0 }
-                else if entry.name.starts_with(&needle) { 1 }
-                else if entry.name.contains(&needle) { 2 }
-                else if needle.split_whitespace().all(|word| entry.searchable.contains(word)) { 3 }
-                else { return None };
-            Some((rank, i))
-        }).collect();
-        matches.sort_unstable();
-        self.results.extend(matches.into_iter().map(|(_, i)| i));
+        if needle.is_empty() {
+            self.results.extend((0..self.catalogue.len()).map(|catalogue_index| Match {
+                catalogue_index, indices: Vec::new(),
+            }));
+        } else {
+            // Treat user input literally, not as the matcher's query DSL.
+            let pattern = Pattern::new(query, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy);
+            let matcher = self.matcher.get_or_insert_with(|| Matcher::new(Config::DEFAULT));
+            let mut buffer = Vec::new();
+            let mut indices = Vec::new();
+            let mut ranked = Vec::new();
+            for (i, entry) in self.catalogue.iter().enumerate() {
+                indices.clear();
+                let score = pattern.indices(Utf32Str::new(&entry.app.name, &mut buffer), matcher, &mut indices);
+                let rank = if entry.name == needle { 0 }
+                    else if entry.name.starts_with(&needle) { 1 }
+                    else if entry.name.contains(&needle) { 2 }
+                    else if score.is_some() { 3 }
+                    else if needle.split_whitespace().all(|word| entry.searchable.contains(word)) { 4 }
+                    else { continue };
+                if score.is_none() { indices.clear(); }
+                indices.sort_unstable();
+                indices.dedup();
+                ranked.push((rank, Reverse(score.unwrap_or(0)), i, indices.clone()));
+            }
+            ranked.sort_unstable_by_key(|(rank, score, i, _)| (*rank, *score, *i));
+            self.results.extend(ranked.into_iter().map(|(_, _, catalogue_index, indices)| Match { catalogue_index, indices }));
+        }
         self.selected = (!self.results.is_empty()).then_some(0);
+    }
+
+    /// Wheel navigation clamps at the ends instead of wrapping like the arrow keys.
+    pub fn scroll_rows(&mut self, rows: i32) {
+        if let Some(index) = self.selected {
+            self.selected = Some(index.saturating_add_signed(rows as isize).min(self.results.len() - 1));
+        }
     }
 
     pub fn reset(&mut self) { self.set_query(String::new()); }
@@ -94,6 +135,23 @@ impl Search {
     }
 }
 
+/// Split a name into contiguous highlighted and ordinary runs without splitting graphemes.
+/// Nucleo uses grapheme indices for non-ASCII input. Keep the display truncation in sync.
+pub fn highlighted_name(name: &str, indices: &[u32], limit: usize) -> Vec<(String, bool)> {
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut graphemes = name.graphemes(true);
+    for (index, grapheme) in graphemes.by_ref().take(limit).enumerate() {
+        let matched = indices.binary_search(&(index as u32)).is_ok();
+        if let Some((part, previous)) = parts.last_mut() && *previous == matched {
+            part.push_str(grapheme);
+        } else {
+            parts.push((grapheme.to_owned(), matched));
+        }
+    }
+    if graphemes.next().is_some() { parts.push(("…".into(), false)); }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +173,29 @@ mod tests {
         assert_eq!(search.selected().unwrap().name, "Firefox");
         search.set_query("code editor".into());
         assert_eq!(search.selected().unwrap().name, "Zed");
+    }
+    #[test]
+    fn fuzzy_name_matches_and_highlights() {
+        let mut search = search();
+        search.set_query("gsty".into());
+        assert_eq!(search.selected().unwrap().name, "Ghostty");
+        let parts = highlighted_name("Ghostty", search.match_indices(0), 34);
+        assert_eq!(parts.iter().map(|(part, _)| part.as_str()).collect::<String>(), "Ghostty");
+        assert_eq!(parts.iter().filter(|(_, matched)| *matched).map(|(part, _)| part.as_str()).collect::<String>().to_lowercase(), "gsty");
+    }
+    #[test]
+    fn highlights_keep_combining_marks_and_truncate() {
+        assert_eq!(highlighted_name("e\u{301}cole", &[0], 2), vec![("e\u{301}".into(), true), ("c".into(), false), ("…".into(), false)]);
+    }
+    #[test]
+    fn scrolling_clamps_without_wrapping() {
+        let mut search = search();
+        search.scroll_rows(-10);
+        assert_eq!(search.selected_index(), Some(0));
+        search.scroll_rows(100);
+        assert_eq!(search.selected_index(), Some(3));
+        search.scroll_rows(-2);
+        assert_eq!(search.selected_index(), Some(1));
     }
     #[test]
     fn empty_navigation_is_safe() {

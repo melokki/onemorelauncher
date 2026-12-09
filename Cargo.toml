@@ -11,9 +11,12 @@ publish = false
 [workspace.dependencies]
 oml-core = { path = "crates/core" }
 oml-platform = { path = "crates/platform" }
-iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "thread-pool", "x11", "wayland"] }
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "image-without-codecs", "thread-pool", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
+nucleo-matcher = "=0.3.1"
+unicode-segmentation = "1"
+image = { version = "0.25", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
