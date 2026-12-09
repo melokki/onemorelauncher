@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/core", "crates/platform", "crates/launcher"]
+default-members = ["crates/launcher"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+oml-core = { path = "crates/core" }
+oml-platform = { path = "crates/platform" }
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "thread-pool", "x11", "wayland"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

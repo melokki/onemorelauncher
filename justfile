@@ -1,0 +1,29 @@
+default:
+    @just --list
+
+run *args:
+    cargo run -p one-more-launcher -- {{args}}
+
+check:
+    cargo check --workspace --all-targets
+
+test:
+    cargo test --workspace
+
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+fmt:
+    cargo fmt --all
+
+fmt-check:
+    cargo fmt --all -- --check
+
+build:
+    cargo build --release -p one-more-launcher
+
+bench:
+    cargo run --release -p one-more-launcher -- --metrics
+
+deps:
+    cargo tree -p one-more-launcher -e features
