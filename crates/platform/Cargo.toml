@@ -4,16 +4,17 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# Only the native bitmap bridge may opt into unsafe code; all other code denies it.
+[lints.rust]
+unsafe_code = "deny"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = { version = "=0.8.0", default-features = false }
 plist = { version = "1", default-features = false }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSImage"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData"] }
-image = { workspace = true, features = ["tiff"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSGeometry", "objc2-core-foundation"] }
+image = { workspace = true, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 freedesktop-icons = "0.4"

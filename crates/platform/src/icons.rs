@@ -35,20 +35,49 @@ fn decode(bytes: Vec<u8>, format: image::ImageFormat) -> Option<IconPixels> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn macos_icon(path: &Path) -> Option<IconPixels> {
-    use objc2::rc::autoreleasepool;
-    use objc2_app_kit::NSWorkspace;
-    use objc2_foundation::NSString;
-    // Apple documents iconForFile as callable from any thread. Keep all AppKit
-    // objects inside the worker's autorelease pool; never send them across threads.
+    use objc2::{AnyThread, rc::autoreleasepool};
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation,
+        NSDeviceRGBColorSpace, NSGraphicsContext, NSWorkspace,
+    };
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+
+    // Draw only one small representation. TIFFRepresentation serializes every
+    // representation before any of our decoder limits can take effect.
     let bytes = autoreleasepool(|_| {
         let name = NSString::from_str(path.to_str()?);
         let icon = NSWorkspace::sharedWorkspace().iconForFile(&name);
-        let data = icon.TIFFRepresentation()?;
-        if data.len() > MAX_INPUT_BYTES { return None; }
+        let side = ICON_SIZE as isize;
+        // SAFETY: null planes ask AppKit to allocate and own the bitmap data.
+        // The fixed dimensions, 8-bit RGBA and row stride are consistent.
+        // The RGB color-space constant is supplied by AppKit.
+        let bitmap = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), side, side,
+                8, 4, true, false, NSDeviceRGBColorSpace, side * 4, 32,
+            )?
+        };
+        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(ICON_SIZE as f64, ICON_SIZE as f64));
+        let previous = NSGraphicsContext::currentContext();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        icon.drawInRect_fromRect_operation_fraction(
+            rect, NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+            NSCompositingOperation::Copy, 1.0,
+        );
+        NSGraphicsContext::setCurrentContext(previous.as_deref());
+        // SAFETY: the empty dictionary contains no incorrectly typed properties.
+        // Encode the small bitmap only, preserving alpha and channel ordering.
+        let data = unsafe {
+            bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?
+        };
         Some(data.to_vec())
     })?;
-    decode(bytes, image::ImageFormat::Tiff)
+    let pixels = decode(bytes, image::ImageFormat::Png)?;
+    // Never cache a completely transparent result as a successful icon.
+    pixels.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0).then_some(pixels)
 }
 
 #[cfg(target_os = "linux")]
@@ -114,11 +143,19 @@ fn gtk_icon_theme() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_icon_has_visible_bounded_pixels() {
+        let path = Path::new("/System/Library/CoreServices/Finder.app");
+        if !path.exists() { return; }
+        let icon = std::thread::spawn(move || load(path)).join().unwrap().expect("Finder thumbnail");
+        assert_eq!((icon.width, icon.height), (ICON_SIZE, ICON_SIZE));
+        assert_eq!(icon.rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+        assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
+    }
+
     #[test]
     fn rejects_invalid_icon_bytes_and_relative_paths() {
-        #[cfg(target_os = "macos")]
-        let format = image::ImageFormat::Tiff;
-        #[cfg(target_os = "linux")]
         let format = image::ImageFormat::Png;
         assert!(decode(vec![0, 1, 2], format).is_none());
         assert!(load(Path::new("relative.app")).is_none());

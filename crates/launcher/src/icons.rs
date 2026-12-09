@@ -30,6 +30,10 @@ impl IconCache {
     }
 
     pub fn len(&self) -> usize { self.entries.len() }
+
+    pub fn loaded_count(&self) -> usize {
+        self.entries.iter().filter(|(_, icon)| icon.is_some()).count()
+    }
 }
 
 #[cfg(test)]
@@ -42,6 +46,7 @@ mod tests {
         assert!(cache.touch(Path::new("0")));
         cache.insert(PathBuf::from("new"), None);
         assert_eq!(cache.len(), CACHE_LIMIT);
+        assert_eq!(cache.loaded_count(), 0);
         assert!(!cache.touch(Path::new("1")));
         assert!(cache.touch(Path::new("0")));
         assert!(cache.get(Path::new("0")).is_none());

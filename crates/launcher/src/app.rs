@@ -27,7 +27,7 @@ pub enum Message {
     MoveUp(window::Id),
     MoveDown(window::Id),
     Scroll(window::Id, mouse::ScrollDelta),
-    IconsLoaded(Vec<PathBuf>, Result<Vec<Option<IconPixels>>, String>),
+    IconLoaded(PathBuf, Duration, Result<Option<IconPixels>, String>),
     Activate(window::Id),
     ActivateRow(PathBuf),
     ApplicationsLoaded(Result<Catalogue, String>),
@@ -232,35 +232,46 @@ impl App {
         if !matches!(self.window, WindowState::Visible(_)) || !self.wants_window || self.icons_pending {
             return Task::none();
         }
-        let mut missing = Vec::new();
+        // Selected result first, then the current visible rows. Re-evaluate the
+        // current query after every completion; never queue six stale requests.
+        let mut missing = None;
+        if let Some(app) = self.search.selected() && !self.icons.touch(&app.path) {
+            missing = Some(app.path.clone());
+        }
         for index in self.search.visible_range(VISIBLE_RESULTS) {
-            if let Some(app) = self.search.result(index) && !self.icons.touch(&app.path) {
-                missing.push(app.path.clone());
+            if let Some(app) = self.search.result(index) && !self.icons.touch(&app.path) && missing.is_none() {
+                missing = Some(app.path.clone());
             }
         }
-        if missing.is_empty() { return Task::none(); }
-        // At most one short-lived worker, at most six icons per request. A query
-        // change never schedules another worker until this one has completed.
+        let Some(path) = missing else { return Task::none(); };
         self.icons_pending = true;
-        let paths = missing.clone();
-        background("oml-icons", move || Ok(paths.iter().map(|path| icons::load(path)).collect()),
-            move |result| Message::IconsLoaded(missing, result))
+        let worker_path = path.clone();
+        let started = Instant::now();
+        background("oml-icons", move || Ok(icons::load(&worker_path)),
+            move |result| Message::IconLoaded(path, started.elapsed(), result))
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::IconsLoaded(paths, result) => {
+            Message::IconLoaded(path, elapsed, result) => {
                 self.icons_pending = false;
-                match result {
-                    Ok(loaded) => for (path, icon) in paths.into_iter().zip(loaded) { self.icons.insert(path, icon); },
+                let pixels = match result {
+                    Ok(pixels) => pixels,
                     Err(error) => {
                         eprintln!("Icon worker failed: {error}");
-                        // Cache misses too, avoiding an immediate retry loop.
-                        for path in paths { self.icons.insert(path, None); }
+                        None
                     }
-                }
+                };
                 if self.metrics {
-                    println!("[metrics] icon cache: {}/{} entries", self.icons.len(), crate::icons::CACHE_LIMIT);
+                    println!("[metrics] icon {}: {} · {:.2} ms", path.display(),
+                        if pixels.is_some() { "loaded" } else { "unavailable" },
+                        elapsed.as_secs_f64() * 1000.0);
+                }
+                self.icons.insert(path, pixels);
+                if self.metrics {
+                    println!("[metrics] icon cache: {}/{} entries · {} loaded · {} unavailable",
+                        self.icons.len(), crate::icons::CACHE_LIMIT,
+                        self.icons.loaded_count(), self.icons.len() - self.icons.loaded_count());
                 }
                 Task::none()
             }
