@@ -1,4 +1,5 @@
 mod app;
+mod history;
 mod icons;
 mod theme;
 mod view;
@@ -7,7 +8,7 @@ use oml_platform::{Command, ipc::{Endpoint, Instance}};
 use std::path::PathBuf;
 use theme::LauncherTheme;
 
-const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default ctrl+shift+space\n  --no-hotkey        Disable native macOS shortcut\n";
+const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default ctrl+shift+space\n  --no-hotkey        Disable native macOS shortcut\n";
 
 #[derive(Debug)]
 struct Options {
@@ -83,6 +84,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             endpoint.send(options.command)?;
             if options.command == Command::Status {
                 println!("One More Launcher is running (IPC responsive).");
+            } else if options.command == Command::ResetHistory {
+                println!("History reset requested. Check daemon output for persistence status.");
             }
             Ok(())
         }

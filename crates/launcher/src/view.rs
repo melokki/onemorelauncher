@@ -20,13 +20,14 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
     let heading = if launching { "Launching application…" }
         else if scanning && search.catalogue_count() == 0 { "Discovering applications…" }
         else if scanning { "Refreshing applications…" }
+        else if search.query().trim().is_empty() && !search.usage().is_empty() { "Suggested applications" }
         else if search.query().trim().is_empty() { "Applications" }
         else { "Search results" };
     let count = if search.result_count() == 0 { String::from("0 results") }
         else { format!("{}–{} of {}", range.start + 1, range.end, search.result_count()) };
     let header = row![
         text(notice.unwrap_or(heading)).size(12).color(if notice.is_some() { p.danger } else { p.muted }).width(Length::Fill),
-        text(count).size(12).color(p.muted),
+        text(count).size(12).color(p.secondary),
     ].align_y(Alignment::Center);
 
     let mut results = Column::new().spacing(3).width(Length::Fill);

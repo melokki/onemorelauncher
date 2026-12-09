@@ -1751,6 +1751,7 @@ name = "oml-core"
 version = "0.1.0"
 dependencies = [
  "nucleo-matcher",
+ "serde",
  "unicode-segmentation",
 ]
 

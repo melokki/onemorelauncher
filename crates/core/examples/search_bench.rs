@@ -12,6 +12,10 @@ fn main() {
         path: PathBuf::from(format!("/synthetic/{i}.app")),
     }).collect();
     search.replace_catalogue(applications);
+    // Include a populated usage history in the benchmark.
+    for i in 0..128 {
+        assert!(search.record_launch(&PathBuf::from(format!("/synthetic/{i}.app"))));
+    }
     let queries = ["gsty", "fire", "vsc", "act mon", "github", "settings", "editor", "no-match", ""];
     // Warm up the matcher and allocator before collecting samples.
     for query in queries { search.set_query(query.into()); }
@@ -26,6 +30,6 @@ fn main() {
     }
     samples.sort_by(f64::total_cmp);
     let percentile = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
-    println!("256 synthetic applications · {} samples", samples.len());
+    println!("256 synthetic applications · 128 usage entries · {} samples", samples.len());
     println!("min {:.3} ms · median {:.3} ms · p95 {:.3} ms · max {:.3} ms", samples[0], percentile(50), percentile(95), samples[samples.len() - 1]);
 }

@@ -1,4 +1,4 @@
-use crate::{icons::IconCache, theme::LauncherTheme};
+use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
 use crate::view;
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
@@ -31,7 +31,7 @@ pub enum Message {
     Activate(window::Id),
     ActivateRow(PathBuf),
     ApplicationsLoaded(Result<Catalogue, String>),
-    LaunchFinished(window::Id, Result<(), String>),
+    LaunchFinished(window::Id, PathBuf, Result<(), String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,8 @@ enum WindowState {
 
 struct App {
     search: Search,
+    history_store: HistoryStore,
+    record_pending_launch: bool,
     icons: IconCache,
     icons_pending: bool,
     scroll_pixels: f32,
@@ -132,8 +134,12 @@ impl App {
             drop(sender);
             println!("Bind one-more-launcher toggle to a shortcut in your desktop settings.");
         }
+        let (history_store, history) = HistoryStore::open();
+        if metrics { println!("[metrics] usage history: {} entries", history.len()); }
         let mut app = Self {
-            search: Search::default(),
+            search: Search::with_usage(history),
+            history_store,
+            record_pending_launch: false,
             icons: IconCache::default(),
             icons_pending: false,
             scroll_pixels: 0.0,
@@ -219,8 +225,10 @@ impl App {
         let WindowState::Visible(id) = self.window else { return Task::none() };
         if self.launching.is_some() { return Task::none(); }
         self.launching = Some(id);
+        self.record_pending_launch = true;
         self.notice = None;
-        background("oml-launch", move || applications::launch(&path), move |result| Message::LaunchFinished(id, result))
+        let launched_path = path.clone();
+        background("oml-launch", move || applications::launch(&path), move |result| Message::LaunchFinished(id, launched_path, result))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -297,8 +305,17 @@ impl App {
                 }
                 Task::none()
             }
-            Message::LaunchFinished(id, result) => {
+            Message::LaunchFinished(id, path, result) => {
                 self.launching = None;
+                let record = std::mem::take(&mut self.record_pending_launch);
+                if result.is_ok() && record && self.search.record_launch(&path) {
+                    if let Err(error) = self.history_store.save(self.search.usage()) {
+                        eprintln!("Could not persist usage history: {error}");
+                    }
+                    if self.metrics {
+                        println!("[metrics] usage history: {} entries", self.search.usage().len());
+                    }
+                }
                 match result {
                     Ok(()) if self.is_visible(id) => self.dismiss(),
                     Ok(()) => Task::none(),
@@ -322,6 +339,16 @@ impl App {
             Message::Command(Command::Toggle) => {
                 self.wants_window = !self.wants_window;
                 self.reconcile()
+            }
+            Message::Command(Command::ResetHistory) => {
+                // A launch already pending when reset is requested must not restore history.
+                self.record_pending_launch = false;
+                self.search.clear_usage();
+                match self.history_store.reset() {
+                    Ok(()) => println!("Usage history cleared."),
+                    Err(error) => eprintln!("Session history cleared; could not reset saved history: {error}"),
+                }
+                Task::none()
             }
             Message::Command(Command::Quit) => iced::exit(),
             Message::Command(Command::Start | Command::Status) => Task::none(),

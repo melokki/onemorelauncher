@@ -3,6 +3,9 @@ use std::{cmp::Reverse, ops::Range, path::PathBuf};
 use nucleo_matcher::{Config, Matcher, Utf32Str, pattern::{AtomKind, CaseMatching, Normalization, Pattern}};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod usage;
+pub use usage::UsageHistory;
+
 pub const VISIBLE_RESULTS: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +36,7 @@ pub struct Search {
     results: Vec<Match>,
     matcher: Option<Matcher>,
     selected: Option<usize>,
+    usage: UsageHistory,
 }
 
 impl Search {
@@ -71,7 +75,19 @@ impl Search {
         self.results.get(index).map_or(&[], |result| result.indices.as_slice())
     }
 
+    pub fn with_usage(usage: UsageHistory) -> Self { Self { usage, ..Self::default() } }
+    pub fn usage(&self) -> &UsageHistory { &self.usage }
+    /// Do not reorder an already-visible selection on launch completion.
+    pub fn record_launch(&mut self, path: &std::path::Path) -> bool {
+        self.usage.record(path, usage::unix_now())
+    }
+    pub fn clear_usage(&mut self) {
+        self.usage = UsageHistory::default();
+        self.refilter();
+    }
+
     fn refilter(&mut self) {
+        let now = usage::unix_now();
         let query = self.query.trim();
         let needle = query.to_lowercase();
         self.results.clear();
@@ -79,6 +95,9 @@ impl Search {
             self.results.extend((0..self.catalogue.len()).map(|catalogue_index| Match {
                 catalogue_index, indices: Vec::new(),
             }));
+            if !self.usage.is_empty() {
+                self.results.sort_by_cached_key(|result| Reverse(self.usage.score(&self.catalogue[result.catalogue_index].app.path, now)));
+            }
         } else {
             // Treat user input literally, not as the matcher's query DSL.
             let pattern = Pattern::new(query, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy);
@@ -98,7 +117,9 @@ impl Search {
                 if score.is_none() { indices.clear(); }
                 indices.sort_unstable();
                 indices.dedup();
-                ranked.push((rank, Reverse(score.unwrap_or(0)), i, indices.clone()));
+                // Usage can reorder close matches inside a tier, never across tiers.
+                let relevance = score.unwrap_or(0).saturating_add(self.usage.score(&entry.app.path, now));
+                ranked.push((rank, Reverse(relevance), i, indices.clone()));
             }
             ranked.sort_unstable_by_key(|(rank, score, i, _)| (*rank, *score, *i));
             self.results.extend(ranked.into_iter().map(|(_, _, catalogue_index, indices)| Match { catalogue_index, indices }));
@@ -157,7 +178,7 @@ mod tests {
     use super::*;
 
     fn app(name: &str, description: &str) -> Application {
-        Application { name: name.into(), description: description.into(), keywords: String::new(), path: PathBuf::from(name) }
+        Application { name: name.into(), description: description.into(), keywords: String::new(), path: PathBuf::from(format!("/{name}")) }
     }
     fn search() -> Search {
         let mut search = Search::default();
@@ -173,6 +194,31 @@ mod tests {
         assert_eq!(search.selected().unwrap().name, "Firefox");
         search.set_query("code editor".into());
         assert_eq!(search.selected().unwrap().name, "Zed");
+    }
+    #[test]
+    fn blank_query_prefers_used_apps_but_exact_match_still_wins() {
+        let mut search = search();
+        assert!(search.record_launch(std::path::Path::new("/Zed")));
+        assert!(search.record_launch(std::path::Path::new("/Firefox Developer Edition")));
+        assert!(search.record_launch(std::path::Path::new("/Zed")));
+        search.reset();
+        assert_eq!(search.selected().unwrap().name, "Zed");
+        search.set_query("Firefox".into());
+        assert_eq!(search.selected().unwrap().name, "Firefox");
+        search.clear_usage();
+        search.reset();
+        assert_eq!(search.selected().unwrap().name, "Firefox");
+    }
+    #[test]
+    fn usage_breaks_equal_prefix_scores_and_does_not_change_live_selection() {
+        let mut search = Search::default();
+        search.replace_catalogue(vec![app("App Alpha", ""), app("App Bravo", "")]);
+        search.set_query("app".into());
+        assert_eq!(search.selected().unwrap().name, "App Alpha");
+        for _ in 0..10 { assert!(search.record_launch(std::path::Path::new("/App Bravo"))); }
+        assert_eq!(search.selected().unwrap().name, "App Alpha");
+        search.set_query("app".into());
+        assert_eq!(search.selected().unwrap().name, "App Bravo");
     }
     #[test]
     fn fuzzy_name_matches_and_highlights() {

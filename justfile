@@ -41,3 +41,7 @@ quit:
 # Repeatable core-only search benchmark, independent of desktop rendering.
 bench-search:
     cargo run --release -p oml-core --example search_bench
+
+# Clear local usage history through the running daemon.
+reset-history:
+    ./target/release/one-more-launcher reset-history
