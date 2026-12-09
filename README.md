@@ -2,14 +2,14 @@
 
 A small, local-first, keyboard-driven desktop launcher. Rust + Iced, with software rendering and no webview, cloud account or plugin runtime.
 
-**0.1.0 development — Batch 2:** desktop activation and single-instance IPC. Search entries are still fixtures; no real applications are launched.
+**0.1.0 development — Batch 3:** real installed application discovery and launch, on top of desktop activation and single-instance IPC.
 
 ## Run
 
 Install current stable Rust (including rustfmt and clippy). The standard-library file lock API requires Rust 1.89 or newer; resolved GUI dependencies may require a newer toolchain. `just` is optional. On Debian/Ubuntu/Pop!_OS:
 
 ```sh
-sudo apt install pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+sudo apt install pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev libglib2.0-bin
 ```
 
 On macOS, install Xcode command line tools if needed (`xcode-select --install`).
@@ -23,7 +23,7 @@ just build
 ./target/release/one-more-launcher
 ```
 
-Up/Down selects results; Enter or click logs a fixture selection and dismisses. Escape dismisses. Clicking another app after the launcher receives focus dismisses the window. Closing the window does not stop the daemon; the search is reset when it opens again.
+Up/Down selects results (the six-row viewport follows selection); Enter or click requests the OS to open the selected application. A successful launch request dismisses the window; failure is reported in the window if still visible and in the terminal. Escape dismisses. Clicking another app after the launcher receives focus dismisses the window. Closing the window does not stop the daemon; the search is reset when it opens again.
 
 Use a **second** terminal for control commands (do not enter these into the first process's stdin):
 
@@ -107,7 +107,7 @@ ps -o pid,rss,%cpu,comm -p 12345
 
 Measure visible and dismissed states after settling; do not quit before measuring. RSS is in KiB; divide by 1024 for MiB. On macOS also check physical footprint using Activity Monitor. Use `top` or Activity Monitor for CPU over time. Compare after several reopen cycles.
 
-Use `just toggle` to measure warm reopen without Cargo invocation. Metrics report open task completion, not first paint, and fixture filtering time, not end-to-end rendering or fuzzy search. No search text is logged in metrics.
+Use `just toggle` to measure warm reopen without Cargo invocation. Metrics report open task completion, not first paint, and application filtering time, not end-to-end rendering or fuzzy search. Discovery timing includes worker scheduling and delivery of the completed catalogue. No search text is logged in metrics.
 
 ```sh
 time cargo build --release -p one-more-launcher
@@ -133,9 +133,29 @@ CI is configured for Linux and macOS. New platform tests cover command encoding,
 
 ## Structure
 
-- `oml-core`: dependency-free result and selection logic (substring matching for fixtures only).
-- `oml-platform`: standard-library IPC and macOS-only hotkey integration.
+- `oml-core`: dependency-free application catalogue, ranked substring search and bounded selection viewport.
+- `oml-platform`: standard-library IPC, application discovery and launch, plus macOS-only hotkey and plist integrations.
 - `one-more-launcher`: Iced daemon, lifecycle, views, and theme adapter.
 - `themes/`: semantic palettes.
 
-Next: real application discovery and launch. No SQLite, clipboard monitoring, background indexing, or plugin infrastructure yet.
+Next: fuzzy matching and application icons. No SQLite, clipboard monitoring, background indexing, or plugin infrastructure yet.
+
+## Application discovery (Batch 3)
+
+- macOS: scans `~/Applications`, `/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and `/Network/Applications` (bounded depth; no recursive traversal inside app bundles). Reads XML and binary Info.plist using the macOS-only `plist` crate. Deduplicates bundle IDs, prioritizes user applications, excludes background-only and non-APPL bundles. Launches the exact discovered path with `/usr/bin/open -a`. This is not a full Launch Services or Spotlight catalogue; apps in other locations, Finder aliases and localized InfoPlist.strings are not covered yet.
+- Linux: searches XDG application directories in precedence order, with Flatpak and Snap export directories as fallbacks. Handles desktop file IDs, Hidden, NoDisplay, OnlyShowIn, NotShowIn, TryExec, common locale fallback and basic desktop-entry escaping. Only Application entries with Exec or DBusActivatable are included. Launches via `gio launch /absolute/path.desktop` (GIO CLI, supplied by `libglib2.0-bin` on Pop!_OS). This deliberately delegates Exec field codes, quoting, terminal launch and D-Bus activation to GIO instead of building a shell command. Actual window activation depends on desktop/Wayland behavior. This is a limited metadata parser, not a complete freedesktop implementation.
+- Startup performs one scan off the UI thread, including when started hidden. Reopening after 30 seconds triggers an asynchronous refresh; existing results remain available. No timer, polling, filesystem watcher or on-disk database. To force a fresh scan immediately, quit and restart. Missing directories are normal; unreadable entries/directories are counted in diagnostics.
+- Search uses cached lowercase names and metadata. Exact names rank ahead of prefixes, then substrings, then metadata matches; no fuzzy typo tolerance yet. Blank search is alphabetical. Only six result widgets are constructed; arrow navigation wraps across the entire filtered list. Mouse wheel scrolling and icons are deferred. Search refresh preserves the query and selected application where possible.
+- A launch runs on a short-lived worker; duplicate activation is blocked while pending. Success means the desktop launch helper accepted the request, not that the app finished starting. Search text is never evaluated or passed to a shell. Desktop entry files themselves are executable configuration and should come from trusted application installations.
+
+### Batch 3 acceptance checks
+
+1. Run `just fmt`, `just check`, `just test`, `just lint`, then `just bench`.
+2. Verify the catalogue contains real installed applications and no Calculator/Clipboard/Settings fixtures (real installed apps with those names may still appear).
+3. Search for Ghostty, Firefox or another installed app; verify Enter and clicking open the exact app. Test an app with spaces in its name.
+4. Clear search and navigate beyond the first six items, including wrapping from last to first. Test no matches and Escape.
+5. Reopen after 30 seconds to trigger a refresh; ensure filtering and selection remain responsive. Try installing an app and reopening after the refresh interval.
+6. On Linux, test native and Flatpak entries if installed, and confirm `gio` is available. On macOS, test system and user-installed bundles.
+7. Check the `application discovery` and `application filter` metrics and measure active/idle RSS using the printed PID while the daemon is still running. Compare release binary size with Batch 1 (5.3 MB on the user's Mac).
+
+Tests cover core search ranking, selection preservation, bounded viewport and empty results; Linux desktop metadata and masking; macOS XML/binary plist parsing. Native launching is a manual check, not an automated test. This batch was prepared against Batch 2 plus the Control+Shift+Space patch. No Cargo.lock was generated here; regenerate locally and commit the updated lockfile.

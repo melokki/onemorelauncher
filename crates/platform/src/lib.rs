@@ -70,3 +70,5 @@ mod tests {
         assert!(Command::Toggle.can_start());
     }
 }
+
+pub mod applications;

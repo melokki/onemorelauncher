@@ -1,15 +1,17 @@
 use crate::theme::LauncherTheme;
 use crate::view;
-use iced::futures::channel::mpsc;
+use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Id, operation};
 use iced::{Element, Event, Size, Subscription, Task, Theme, event, window};
 use oml_core::Search;
-use oml_platform::Command;
+use oml_platform::{Command, applications::{self, Catalogue}};
 use std::os::unix::net::UnixListener;
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub const SEARCH_ID: &str = "launcher-search";
+const SCAN_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -24,7 +26,9 @@ pub enum Message {
     MoveUp(window::Id),
     MoveDown(window::Id),
     Activate(window::Id),
-    ActivateRow(usize),
+    ActivateRow(PathBuf),
+    ApplicationsLoaded(Result<Catalogue, String>),
+    LaunchFinished(window::Id, Result<(), String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +47,11 @@ struct App {
     metrics: bool,
     requested_at: Option<Instant>,
     has_focus: bool,
+    scanning: bool,
+    last_scan: Option<Instant>,
+    scan_started: Option<Instant>,
+    launching: Option<window::Id>,
+    notice: Option<String>,
     #[cfg(target_os = "macos")]
     _hotkey: Option<oml_platform::Hotkey>,
 }
@@ -125,6 +134,11 @@ impl App {
             metrics,
             requested_at: None,
             has_focus: false,
+            scanning: false,
+            last_scan: None,
+            scan_started: None,
+            launching: None,
+            notice: None,
             #[cfg(target_os = "macos")]
             _hotkey: hotkey,
         };
@@ -132,7 +146,8 @@ impl App {
             Ok(worker) => {
                 // The worker blocks on the local socket for the process lifetime.
                 drop(worker);
-                Task::batch([Task::run(receiver, std::convert::identity), app.reconcile()])
+                let scan = app.refresh_if_stale();
+                Task::batch([Task::run(receiver, std::convert::identity), scan, app.reconcile()])
             }
             Err(error) => Task::done(Message::IpcFailed(error.to_string())),
         };
@@ -143,6 +158,8 @@ impl App {
         match (self.window, self.wants_window) {
             (WindowState::Hidden, true) => {
                 self.search.reset();
+                self.notice = None;
+                let refresh = self.refresh_if_stale();
                 self.has_focus = false;
                 self.requested_at = self.metrics.then(Instant::now);
                 let (id, task) = window::open(window::Settings {
@@ -155,7 +172,7 @@ impl App {
                     ..window::Settings::default()
                 });
                 self.window = WindowState::Opening(id);
-                task.map(Message::Opened)
+                Task::batch([task.map(Message::Opened), refresh])
             }
             (WindowState::Visible(id), false) => {
                 self.window = WindowState::Closing(id);
@@ -174,17 +191,66 @@ impl App {
         self.reconcile()
     }
 
-    fn activate(&mut self) -> Task<Message> {
-        if let Some(entry) = self.search.selected() {
-            println!("Preview selection: {} (no action executed)", entry.name);
-            self.dismiss()
-        } else {
-            Task::none()
+    fn refresh_if_stale(&mut self) -> Task<Message> {
+        if self.scanning || self.last_scan.is_some_and(|last| last.elapsed() < SCAN_TTL) {
+            return Task::none();
         }
+        self.scanning = true;
+        self.scan_started = Some(Instant::now());
+        background("oml-discovery", || Ok(applications::discover()), Message::ApplicationsLoaded)
+    }
+
+    fn activate(&mut self) -> Task<Message> {
+        let Some(entry) = self.search.selected() else { return Task::none() };
+        self.launch_path(entry.path.clone())
+    }
+
+    fn launch_path(&mut self, path: PathBuf) -> Task<Message> {
+        let WindowState::Visible(id) = self.window else { return Task::none() };
+        if self.launching.is_some() { return Task::none(); }
+        self.launching = Some(id);
+        self.notice = None;
+        background("oml-launch", move || applications::launch(&path), move |result| Message::LaunchFinished(id, result))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::ApplicationsLoaded(result) => {
+                self.scanning = false;
+                let started = self.scan_started.take();
+                match result {
+                    Ok(catalogue) => {
+                        self.last_scan = Some(Instant::now());
+                        let count = catalogue.applications.len();
+                        if catalogue.warnings > 0 {
+                            eprintln!("Application discovery: {} unreadable entries or directories", catalogue.warnings);
+                        }
+                        if self.metrics && let Some(started) = started {
+                            println!("[metrics] application discovery: {:.2} ms · {count} apps", started.elapsed().as_secs_f64() * 1000.0);
+                        }
+                        self.search.replace_catalogue(catalogue.applications);
+                    }
+                    Err(error) => {
+                        eprintln!("Application discovery failed: {error}");
+                        self.notice = Some(String::from("Application discovery failed. Reopen to retry."));
+                    }
+                }
+                Task::none()
+            }
+            Message::LaunchFinished(id, result) => {
+                self.launching = None;
+                match result {
+                    Ok(()) if self.is_visible(id) => self.dismiss(),
+                    Ok(()) => Task::none(),
+                    Err(error) => {
+                        eprintln!("Application launch failed: {error}");
+                        if self.is_visible(id) {
+                            self.notice = Some(String::from("Could not launch application. See terminal output."));
+                        }
+                        Task::none()
+                    }
+                }
+            }
             Message::Command(Command::Open) => {
                 self.wants_window = true;
                 if let WindowState::Visible(id) = self.window {
@@ -256,9 +322,10 @@ impl App {
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
             Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) => {
                 let start = self.metrics.then(Instant::now);
+                self.notice = None;
                 self.search.set_query(query);
                 if let Some(start) = start {
-                    println!("[metrics] fixture filter: {:.3} ms · {} results", start.elapsed().as_secs_f64() * 1000.0, self.search.results().len());
+                    println!("[metrics] application filter: {:.3} ms · {} results", start.elapsed().as_secs_f64() * 1000.0, self.search.result_count());
                 }
                 Task::none()
             }
@@ -271,16 +338,22 @@ impl App {
                 Task::none()
             }
             Message::Activate(id) if self.is_visible(id) => self.activate(),
-            Message::ActivateRow(index) if matches!(self.window, WindowState::Visible(_)) && index < self.search.results().len() => {
-                self.search.select(index);
-                self.activate()
+            Message::ActivateRow(path) if matches!(self.window, WindowState::Visible(_)) => {
+                // A refresh may reorder results between rendering and receiving the click.
+                // Activate only the exact path associated with that row.
+                if let Some(index) = (0..self.search.result_count()).find(|&i| self.search.result(i).is_some_and(|app| app.path == path)) {
+                    self.search.select(index);
+                    self.launch_path(path)
+                } else {
+                    Task::none()
+                }
             }
             _ => Task::none(),
         }
     }
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
-        view::launcher(&self.search, &self.theme)
+        view::launcher(&self.search, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref())
     }
 
     fn theme(&self, _: window::Id) -> Theme { self.theme.iced() }
@@ -310,5 +383,25 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
             }
         }
         _ => None,
+    }
+}
+
+// Blocking filesystem and desktop-launch work runs on short-lived worker threads.
+fn background<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    message: impl FnOnce(Result<T, String>) -> Message + Send + 'static,
+) -> Task<Message> {
+    let (sender, receiver) = oneshot::channel();
+    match std::thread::Builder::new().name(name.into()).spawn(move || {
+        let _ = sender.send(work());
+    }) {
+        Ok(worker) => {
+            drop(worker);
+            Task::perform(async move {
+                receiver.await.unwrap_or_else(|_| Err(String::from("Worker stopped unexpectedly")))
+            }, message)
+        }
+        Err(error) => Task::done(message(Err(error.to_string()))),
     }
 }
