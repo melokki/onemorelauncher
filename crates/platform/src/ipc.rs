@@ -1,0 +1,249 @@
+//! One private Unix socket per user/runtime directory. The kernel releases the
+//! file lock on process exit, including crashes. Never unlink the lock file.
+use crate::Command;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+const MAGIC: u8 = 0xA1; // Protocol v1. Reject unknown versions.
+const ACCEPTED: u8 = 1;
+const REJECTED: u8 = 0;
+
+#[derive(Debug)]
+pub struct Endpoint {
+    directory: PathBuf,
+}
+
+pub enum Instance {
+    Primary(Primary),
+    Existing,
+    Absent,
+}
+
+pub struct Primary {
+    _lock: File,
+    listener: UnixListener,
+    socket: PathBuf,
+}
+
+impl Endpoint {
+    pub fn for_user() -> io::Result<Self> {
+        let home = || {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| io::Error::other("HOME must be an absolute path"))
+        };
+        #[cfg(target_os = "macos")]
+        let base = home()?.join("Library/Caches");
+        #[cfg(not(target_os = "macos"))]
+        let base = match std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            Some(path) => path,
+            None => home()?.join(".cache"),
+        };
+        Self::new(base.join("one-more-launcher"))
+    }
+
+    fn new(directory: PathBuf) -> io::Result<Self> {
+        if let Some(parent) = directory.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match DirBuilder::new().mode(0o700).create(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = fs::symlink_metadata(&directory)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} must be a private, non-symlink directory (0700)", directory.display()),
+            ));
+        }
+        Ok(Self { directory })
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.directory.join("oml.sock")
+    }
+
+    /// Check the lock before binding or removing a stale socket. A client-only
+    /// invocation never takes ownership of a listening socket.
+    pub fn acquire(&self, allow_start: bool) -> io::Result<Instance> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.directory.join("instance.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(Instance::Existing),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+        if !allow_start {
+            return Ok(Instance::Absent);
+        }
+        let socket = self.socket();
+        remove_socket(&socket)?;
+        let listener = UnixListener::bind(&socket)?;
+        Ok(Instance::Primary(Primary { _lock: lock, listener, socket }))
+    }
+
+    /// Retry connection only during startup. Never resend a command after any
+    /// bytes have been written: toggle must not be executed twice.
+    pub fn send(&self, command: Command) -> io::Result<()> {
+        let started = Instant::now();
+        let mut stream = loop {
+            match UnixStream::connect(self.socket()) {
+                Ok(stream) => break stream,
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+                    && started.elapsed() < TIMEOUT => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                Err(error) => return Err(error),
+            }
+        };
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        stream.write_all(&[MAGIC, command as u8])?;
+        let mut response = [0];
+        stream.read_exact(&mut response).map_err(|error| {
+            io::Error::new(error.kind(), format!("daemon did not acknowledge command; outcome unknown: {error}"))
+        })?;
+        if response == [ACCEPTED] {
+            Ok(())
+        } else {
+            Err(io::Error::other("daemon rejected command (busy or incompatible protocol)"))
+        }
+    }
+}
+
+impl Primary {
+    pub fn listener(&self) -> io::Result<UnixListener> {
+        self.listener.try_clone()
+    }
+}
+
+impl Drop for Primary {
+    fn drop(&mut self) {
+        // The lock is still held here. No new primary can bind until we return.
+        let _ = remove_socket(&self.socket);
+    }
+}
+
+fn remove_socket(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path),
+        Ok(_) => Err(io::Error::other(format!("refusing to remove non-socket {}", path.display()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// One blocking worker, no timers or polling while idle. Commands are bounded
+/// and allowlisted, not shell input. The callback must return promptly.
+pub fn serve(listener: UnixListener, mut dispatch: impl FnMut(Command) -> bool) -> io::Result<()> {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                // A disconnected or malformed client must not stop the daemon.
+                let _ = handle(stream, &mut dispatch);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn handle(mut stream: UnixStream, dispatch: &mut impl FnMut(Command) -> bool) -> io::Result<()> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    let mut request = [0; 2];
+    stream.read_exact(&mut request)?;
+    let accepted = request[0] == MAGIC
+        && Command::from_wire(request[1]).is_some_and(dispatch);
+    stream.write_all(&[if accepted { ACCEPTED } else { REJECTED }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            // Short path, including on macOS (Unix socket path limit).
+            Self(std::env::temp_dir().join(format!("oml-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn lock_excludes_other_instances_and_recovers_stale_socket() {
+        let temp = Temp::new();
+        let endpoint = Endpoint::new(temp.0.clone()).unwrap();
+        assert!(matches!(endpoint.acquire(false).unwrap(), Instance::Absent));
+        let stale = UnixListener::bind(endpoint.socket()).unwrap();
+        drop(stale);
+        let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
+        assert!(matches!(endpoint.acquire(true).unwrap(), Instance::Existing));
+        drop(primary);
+        assert!(!endpoint.socket().exists());
+        assert!(matches!(endpoint.acquire(false).unwrap(), Instance::Absent));
+    }
+
+    #[test]
+    fn actual_client_receives_ack_and_dispatches_once() {
+        let temp = Temp::new();
+        let endpoint = Endpoint::new(temp.0.clone()).unwrap();
+        let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
+        let listener = primary.listener().unwrap();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut observed = Vec::new();
+            handle(stream, &mut |command| { observed.push(command); true }).unwrap();
+            observed
+        });
+        endpoint.send(Command::Toggle).unwrap();
+        assert_eq!(worker.join().unwrap(), vec![Command::Toggle]);
+    }
+
+    #[test]
+    fn invalid_version_and_opcode_are_rejected() {
+        for request in [[0, 3], [MAGIC, 255]] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(&request).unwrap();
+            handle(server, &mut |_| panic!("invalid command dispatched")).unwrap();
+            let mut response = [1];
+            client.read_exact(&mut response).unwrap();
+            assert_eq!(response, [REJECTED]);
+        }
+    }
+
+    #[test]
+    fn does_not_remove_non_socket() {
+        let temp = Temp::new();
+        let endpoint = Endpoint::new(temp.0.clone()).unwrap();
+        fs::write(endpoint.socket(), "keep me").unwrap();
+        assert!(endpoint.acquire(true).is_err());
+        assert_eq!(fs::read_to_string(endpoint.socket()).unwrap(), "keep me");
+    }
+}

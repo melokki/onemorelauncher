@@ -27,3 +27,13 @@ bench:
 
 deps:
     cargo tree -p one-more-launcher -e features
+
+# Run only after `just build` or `just bench`.
+toggle:
+    ./target/release/one-more-launcher toggle
+
+status:
+    ./target/release/one-more-launcher status
+
+quit:
+    ./target/release/one-more-launcher quit

@@ -1,12 +1,12 @@
 use crate::theme::LauncherTheme;
 use crate::view;
-use iced::futures::{Stream, channel::mpsc};
+use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Id, operation};
 use iced::{Element, Event, Size, Subscription, Task, Theme, event, window};
 use oml_core::Search;
 use oml_platform::Command;
-use std::io::{self, BufRead};
+use std::os::unix::net::UnixListener;
 use std::time::Instant;
 
 pub const SEARCH_ID: &str = "launcher-search";
@@ -16,6 +16,9 @@ pub enum Message {
     Command(Command),
     Opened(window::Id),
     Closed(window::Id),
+    Focused(window::Id),
+    Unfocused(window::Id),
+    IpcFailed(String),
     Dismiss(window::Id),
     QueryChanged(String),
     MoveUp(window::Id),
@@ -39,27 +42,100 @@ struct App {
     wants_window: bool,
     metrics: bool,
     requested_at: Option<Instant>,
+    has_focus: bool,
+    #[cfg(target_os = "macos")]
+    _hotkey: Option<oml_platform::Hotkey>,
 }
 
-pub fn run(theme: LauncherTheme, metrics: bool) -> iced::Result {
-    iced::daemon(move || App::boot(theme.clone(), metrics), App::update, App::view)
-        .title(|_: &App, _: window::Id| String::from("One More Launcher"))
-        .theme(App::theme)
-        .subscription(App::subscription)
-        .run()
+pub fn run(
+    theme: LauncherTheme,
+    metrics: bool,
+    visible: bool,
+    listener: UnixListener,
+    hotkey: Option<String>,
+) -> iced::Result {
+    iced::daemon(
+        move || App::boot(theme.clone(), metrics, visible, &listener, hotkey.as_deref()),
+        App::update,
+        App::view,
+    )
+    .title(|_: &App, _: window::Id| String::from("One More Launcher"))
+    .theme(App::theme)
+    .subscription(App::subscription)
+    .run()
 }
 
 impl App {
-    fn boot(theme: LauncherTheme, metrics: bool) -> (Self, Task<Message>) {
+    fn boot(
+        theme: LauncherTheme,
+        metrics: bool,
+        visible: bool,
+        listener: &UnixListener,
+        hotkey: Option<&str>,
+    ) -> (Self, Task<Message>) {
+        let (sender, receiver) = mpsc::channel(32);
+        let ipc_sender = sender.clone();
+        let worker = listener.try_clone().and_then(|listener| {
+            std::thread::Builder::new().name("oml-ipc".into()).spawn(move || {
+                let mut sender = ipc_sender;
+                if let Err(error) = oml_platform::ipc::serve(listener, |command| {
+                    sender.try_send(Message::Command(command)).is_ok()
+                }) {
+                    eprintln!("IPC listener failed: {error}");
+                    let _ = sender.try_send(Message::IpcFailed(error.to_string()));
+                }
+            })
+        });
+        #[cfg(target_os = "macos")]
+        let hotkey = hotkey.and_then(|shortcut| {
+            // Initialize on Iced's GUI thread and retain the manager in App.
+            // Callback sends into the bounded command queue, never into UI state.
+            let sender = std::sync::Mutex::new(sender);
+            match oml_platform::Hotkey::register(shortcut, move |command| {
+                match sender.lock() {
+                    Ok(mut sender) => {
+                        if sender.try_send(Message::Command(command)).is_err() {
+                            eprintln!("Hotkey command queue unavailable");
+                        }
+                    }
+                    Err(_) => eprintln!("Hotkey command queue unavailable"),
+                }
+            }) {
+                Ok(manager) => {
+                    println!("Global shortcut: {shortcut}");
+                    Some(manager)
+                }
+                Err(error) => {
+                    eprintln!("Cannot register {shortcut}: {error}. Use the toggle command or restart with --hotkey.");
+                    None
+                }
+            }
+        });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = hotkey;
+            drop(sender);
+            println!("Bind one-more-launcher toggle to a shortcut in your desktop settings.");
+        }
         let mut app = Self {
             search: Search::default(),
             theme,
             window: WindowState::Hidden,
-            wants_window: true,
+            wants_window: visible,
             metrics,
             requested_at: None,
+            has_focus: false,
+            #[cfg(target_os = "macos")]
+            _hotkey: hotkey,
         };
-        let task = app.reconcile();
+        let task = match worker {
+            Ok(worker) => {
+                // The worker blocks on the local socket for the process lifetime.
+                drop(worker);
+                Task::batch([Task::run(receiver, std::convert::identity), app.reconcile()])
+            }
+            Err(error) => Task::done(Message::IpcFailed(error.to_string())),
+        };
         (app, task)
     }
 
@@ -67,6 +143,7 @@ impl App {
         match (self.window, self.wants_window) {
             (WindowState::Hidden, true) => {
                 self.search.reset();
+                self.has_focus = false;
                 self.requested_at = self.metrics.then(Instant::now);
                 let (id, task) = window::open(window::Settings {
                     size: Size::new(620.0, 400.0),
@@ -121,9 +198,10 @@ impl App {
                 self.reconcile()
             }
             Message::Command(Command::Quit) => iced::exit(),
-            Message::Command(Command::Help) => {
-                println!("{}", Command::HELP);
-                Task::none()
+            Message::Command(Command::Start | Command::Status) => Task::none(),
+            Message::IpcFailed(error) => {
+                eprintln!("Desktop activation unavailable: {error}");
+                iced::exit()
             }
             Message::Command(command @ (Command::Dark | Command::Light)) => {
                 let theme = if command == Command::Dark { LauncherTheme::dark() } else { LauncherTheme::light() };
@@ -144,6 +222,22 @@ impl App {
                     self.reconcile()
                 }
             }
+            Message::Focused(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
+                self.has_focus = true;
+                if self.is_visible(id) {
+                    operation::focus(Id::new(SEARCH_ID))
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Unfocused(id) if self.is_visible(id) && self.has_focus => {
+                self.has_focus = false;
+                self.dismiss()
+            }
+            Message::Unfocused(id) if self.window == WindowState::Opening(id) => {
+                self.has_focus = false;
+                Task::none()
+            }
             Message::Closed(id) => {
                 match self.window {
                     WindowState::Closing(current) if id == current => {
@@ -156,7 +250,7 @@ impl App {
                     }
                     _ => return Task::none(),
                 }
-                println!("Window closed. Type open to reopen or quit to exit.");
+                self.has_focus = false;
                 self.reconcile()
             }
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
@@ -193,7 +287,6 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            Subscription::run(console),
             window::close_events().map(Message::Closed),
             event::listen_with(window_event),
         ])
@@ -205,6 +298,8 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
     // Enter is handled here only (no text_input.on_submit), so it cannot activate twice.
     match event {
         Event::Window(window::Event::CloseRequested) => Some(Message::Dismiss(id)),
+        Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
+        Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, repeat, .. }) if modifiers.is_empty() => {
             match key {
                 Named::ArrowUp => Some(Message::MoveUp(id)),
@@ -216,24 +311,4 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         }
         _ => None,
     }
-}
-
-fn console() -> impl Stream<Item = Message> {
-    let (sender, receiver) = mpsc::unbounded();
-    // Development-only blocking stdin reader. No timer or polling; removed when IPC arrives.
-    drop(std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let Ok(line) = line else { break; };
-            if let Some(command) = Command::parse(&line) {
-                if sender.unbounded_send(Message::Command(command)).is_err() || command == Command::Quit {
-                    return;
-                }
-            } else if !line.trim().is_empty() {
-                eprintln!("{}", Command::HELP);
-            }
-        }
-        // A closed development console must not leave an unreachable daemon behind.
-        let _ = sender.unbounded_send(Message::Command(Command::Quit));
-    }));
-    receiver
 }
