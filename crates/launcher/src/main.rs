@@ -6,7 +6,7 @@ use oml_platform::{Command, ipc::{Endpoint, Instance}};
 use std::path::PathBuf;
 use theme::LauncherTheme;
 
-const USAGE: &str = "One More Launcher — desktop activation prototype\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default alt+space\n  --no-hotkey        Disable native macOS shortcut\n";
+const USAGE: &str = "One More Launcher — desktop activation prototype\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default ctrl+shift+space\n  --no-hotkey        Disable native macOS shortcut\n";
 
 #[derive(Debug)]
 struct Options {
@@ -23,7 +23,7 @@ impl Default for Options {
             command: Command::Open,
             theme: None,
             metrics: false,
-            hotkey: Some(String::from("alt+space")),
+            hotkey: Some(String::from("ctrl+shift+space")),
             startup_options: false,
         }
     }

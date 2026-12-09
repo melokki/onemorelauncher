@@ -55,7 +55,7 @@ Only open/toggle/start can create an instance. A command acknowledgement means i
 
 ### macOS
 
-Default shortcut: **Option+Space**. The first instance registers a native hotkey using `global-hotkey` on the GUI thread. If registration fails (for example another launcher owns it), the command interface remains available and a diagnostic is printed. Change the shortcut or disable it:
+Default shortcut: **Control+Shift+Space**. The first instance registers a native hotkey using `global-hotkey` on the GUI thread. If registration fails (for example another launcher owns it), the command interface remains available and a diagnostic is printed. Change the shortcut or disable it:
 
 ```sh
 ./target/release/one-more-launcher start --hotkey 'ctrl+space'
@@ -72,7 +72,7 @@ Use a custom shortcut in your desktop's keyboard settings, executing the **absol
 /home/your-user/projects/one-more-launcher/target/release/one-more-launcher toggle
 ```
 
-Choose a free shortcut (for example Alt+Space if available). No X11 key grab, polling daemon, compositor-specific extension or portal dependency is added. XDG portal integration and packaging may be evaluated later. Placement, always-on-top and focus are compositor-controlled. The fallback is intentionally explicit; this batch does not promise native shortcut registration on Linux.
+Choose a free shortcut (for example Control+Shift+Space if available). No X11 key grab, polling daemon, compositor-specific extension or portal dependency is added. XDG portal integration and packaging may be evaluated later. Placement, always-on-top and focus are compositor-controlled. The fallback is intentionally explicit; this batch does not promise native shortcut registration on Linux.
 
 ## Themes
 
