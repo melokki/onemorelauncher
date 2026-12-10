@@ -37,6 +37,7 @@ pub struct Search {
     matcher: Option<Matcher>,
     selected: Option<usize>,
     usage: UsageHistory,
+    ranking_disabled: bool,
 }
 
 impl Search {
@@ -76,10 +77,22 @@ impl Search {
     }
 
     pub fn with_usage(usage: UsageHistory) -> Self { Self { usage, ..Self::default() } }
+    pub fn set_personalized_ranking(&mut self, enabled: bool) {
+        let disabled = !enabled;
+        if self.ranking_disabled == disabled { return; }
+        let previous = self.selected().map(|app| app.path.clone());
+        self.ranking_disabled = disabled;
+        self.refilter();
+        if let Some(path) = previous
+            && let Some(index) = self.results.iter().position(|result| self.catalogue[result.catalogue_index].app.path == path)
+        {
+            self.selected = Some(index);
+        }
+    }
     pub fn usage(&self) -> &UsageHistory { &self.usage }
     /// Do not reorder an already-visible selection on launch completion.
     pub fn record_launch(&mut self, path: &std::path::Path) -> bool {
-        self.usage.record(path, usage::unix_now())
+        !self.ranking_disabled && self.usage.record(path, usage::unix_now())
     }
     pub fn clear_usage(&mut self) {
         self.usage = UsageHistory::default();
@@ -95,7 +108,7 @@ impl Search {
             self.results.extend((0..self.catalogue.len()).map(|catalogue_index| Match {
                 catalogue_index, indices: Vec::new(),
             }));
-            if !self.usage.is_empty() {
+            if !self.ranking_disabled && !self.usage.is_empty() {
                 self.results.sort_by_cached_key(|result| Reverse(self.usage.score(&self.catalogue[result.catalogue_index].app.path, now)));
             }
         } else {
@@ -118,7 +131,7 @@ impl Search {
                 indices.sort_unstable();
                 indices.dedup();
                 // Usage can reorder close matches inside a tier, never across tiers.
-                let relevance = score.unwrap_or(0).saturating_add(self.usage.score(&entry.app.path, now));
+                let relevance = score.unwrap_or(0).saturating_add(if self.ranking_disabled { 0 } else { self.usage.score(&entry.app.path, now) });
                 ranked.push((rank, Reverse(relevance), i, indices.clone()));
             }
             ranked.sort_unstable_by_key(|(rank, score, i, _)| (*rank, *score, *i));
@@ -208,6 +221,21 @@ mod tests {
         search.clear_usage();
         search.reset();
         assert_eq!(search.selected().unwrap().name, "Firefox");
+    }
+    #[test]
+    fn disabled_personalization_retains_history_but_neither_ranks_nor_records() {
+        let mut search = search();
+        assert!(search.record_launch(std::path::Path::new("/Zed")));
+        search.reset();
+        assert_eq!(search.selected().unwrap().name, "Zed");
+        search.set_personalized_ranking(false);
+        search.reset();
+        assert_eq!(search.selected().unwrap().name, "Firefox");
+        assert!(!search.record_launch(std::path::Path::new("/Ghostty")));
+        assert_eq!(search.usage().len(), 1);
+        search.set_personalized_ranking(true);
+        search.reset();
+        assert_eq!(search.selected().unwrap().name, "Zed");
     }
     #[test]
     fn usage_breaks_equal_prefix_scores_and_does_not_change_live_selection() {

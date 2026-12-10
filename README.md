@@ -76,14 +76,14 @@ Choose a free shortcut (for example Control+Shift+Space if available). No X11 ke
 
 ## Themes
 
-`themes/forgejo-dark.toml` is the default (Forgejo Dark — Code Forge Refined). `themes/forgejo-light.toml` is a provisional light companion. Colors are validated and converted centrally in `theme.rs`; widget layouts do not contain RGB literals. Defaults are embedded. Start a new instance with:
+`themes/forgejo-dark.ron` is the default (Forgejo Dark — Code Forge Refined). `themes/forgejo-light.ron` is a provisional light companion. Colors are validated and converted centrally in `theme.rs`; widget layouts do not contain RGB literals. Defaults are embedded. Start a new instance with:
 
 ```sh
 ./target/release/one-more-launcher --theme light
-./target/release/one-more-launcher --theme themes/forgejo-dark.toml
+./target/release/one-more-launcher --theme themes/forgejo-dark.ron
 ```
 
-Copy either file, retain all named fields, edit the hex values and start with `--theme /path/to/your-theme.toml`. Invalid, missing or unknown fields fail with a diagnostic. Runtime `dark`/`light` commands select built-in themes; external file edits require restarting with the chosen file. No persistence or theme UI yet.
+Copy either file, retain all named fields, edit the hex values and start with `--theme /path/to/your-theme.ron`. Invalid, missing or unknown fields fail with a diagnostic. Runtime `dark`/`light` commands select built-in themes; external file edits require restarting with the chosen file. Persistent preferences can now be edited in config.ron; see Batch 6 below.
 
 ## IPC and lifecycle
 
@@ -201,7 +201,7 @@ Stop the old daemon before rebuilding (`just quit`), run `just fmt`, `just check
 - Blank search orders installed applications by a bounded usage score; unused and fully decayed applications retain alphabetical order. No applications outside the existing catalogue appear. The same score (0–24 points) is added to fuzzy relevance within each existing match tier, never across exact/prefix/substring/fuzzy/metadata tiers. The score combines up to 14 recency points (losing two per elapsed day) and up to 10 frequency points (the effective launch count halves for each full week since last launch). Each recorded launch updates the decayed count, capped at 64. No clock-dependent background worker: score is recalculated when filtering or reopening.
 - The daemon records a launch only when the OS launch helper returns success. This is acceptance of the launch request, not proof the application finished starting. Launches outside One More Launcher are not monitored. Successful late results after a window closes still count, unless the history was reset while the launch was pending. A launch completion does not reorder the current visible selection; the next query or reopen uses the updated history.
 - History is keyed by the exact installed application path (not name). Moving an application can lose its old ranking. Non-UTF-8 paths can be launched but are not recorded. Up to 512 paths are retained; oldest last-used entry is evicted at capacity. No stored search terms, clipboard content, network calls, extra daemon threads, or new external crates (the core now uses existing workspace serde).
-- macOS: `~/Library/Application Support/one-more-launcher/usage.toml`. Linux: `$XDG_STATE_HOME/one-more-launcher/usage.toml` or `~/.local/state/one-more-launcher/usage.toml`. The directory must be private and non-symlink (0700); files are created with 0600 permissions. A versioned TOML file is read once at startup (maximum 4 MiB). Each accepted launch writes a small snapshot synchronously using a same-directory temporary file, file sync and atomic rename. The primary daemon is the only writer. A sudden power loss can still lose the last update; the directory is not synced. Failed writes are reported on the terminal; session ranking remains available. Invalid or unsupported history is preserved and persistence is disabled until explicit reset; no silent overwrite.
+- macOS: `~/Library/Application Support/one-more-launcher/usage.ron`. Linux: `$XDG_STATE_HOME/one-more-launcher/usage.ron` or `~/.local/state/one-more-launcher/usage.ron`. The directory must be private and non-symlink (0700); files are created with 0600 permissions. A versioned RON file is read once at startup (maximum 4 MiB). Each accepted launch writes a small snapshot synchronously using a same-directory temporary file, file sync and atomic rename. The primary daemon is the only writer. A sudden power loss can still lose the last update; the directory is not synced. Failed writes are reported on the terminal; session ranking remains available. Invalid or unsupported history is preserved and persistence is disabled until explicit reset; no silent overwrite.
 - `just reset-history` or `one-more-launcher reset-history` sends the running daemon a reset request. IPC acknowledgement means accepted for processing; check daemon output for confirmation. Reset clears the in-memory history and writes an empty snapshot; persistence failure is reported separately. An explicit reset may replace a malformed or newer history file. The command requires the daemon to be running. Do not delete the data file while the daemon is active.
 - The result counter now uses the existing semantic `secondary` color, resolving the unused palette field warning while retaining custom theme compatibility. The window layout, shortcut and icon cache are unchanged.
 
@@ -212,3 +212,45 @@ Stop the old daemon before rebuilding (`just quit`), run `just fmt`, `just check
 3. Quit and restart; check the same suggestions remain and `[metrics] usage history` reports saved entries. On macOS, inspect the TOML file at the path above if desired.
 4. From another terminal, run `just reset-history`, wait for `Usage history cleared.` in daemon output, and reopen. Ranking must return to alphabetical. Quit/restart and check the reset persisted.
 5. Measure `vmmap -summary <PID> | grep 'Physical footprint'` after searching on a fresh process, and check the release binary. The Batch 4.1 baseline is 6.6 MB; the previous icon memory peak still needs fresh-process verification. Compilation and native measurements are not verified in the artifact creation environment.
+
+## Batch 6 — Shared configuration and RON migration
+
+`oml-config` is a GUI-independent shared crate for the future Manager and launcher. It owns versioned preferences, the theme schema, paths, bounded reads and atomic writes. No change to layout, icon loading, activation keys or default ranking. No Manager or tray integration yet.
+
+### Paths
+
+- macOS preferences: `~/Library/Application Support/one-more-launcher/config.ron`.
+- Linux preferences: `${XDG_CONFIG_HOME:-$HOME/.config}/one-more-launcher/config.ron`.
+- macOS usage: `~/Library/Application Support/one-more-launcher/usage.ron`.
+- Linux usage: `${XDG_STATE_HOME:-$HOME/.local/state}/one-more-launcher/usage.ron`.
+
+Only absolute XDG paths are accepted; relative values fall back to HOME. The app creates private directories (0700) and files (0600). Existing configuration/state files must be private regular files. Atomic replacement uses a same-directory temporary file, file sync and rename; directory sync is not performed. Concurrent arbitrary manual editors are not coordinated; Manager write coordination is deferred.
+
+Preferences are created on first daemon startup, and malformed or unsupported files cause a startup error without being replaced. Example:
+
+```ron
+(
+    version: 1,
+    general: (
+        launch_at_login: false,
+        show_tray_icon: true,
+        dismiss_on_focus_loss: true,
+        onboarding_completed: false,
+    ),
+    appearance: (theme: "forgejo-dark"),
+    shortcuts: (toggle_launcher: "ctrl+shift+space"),
+    search: (personalized_ranking: true),
+)
+```
+
+Edit the file without changing its private permissions, then `just reload-config` in a second terminal. The running daemon validates preferences and the selected theme before applying theme, focus-loss behaviour and ranking together. Disabling personalized ranking also stops recording new launches; existing usage is kept until `just reset-history`. A shortcut change takes effect on restart (native validation happens on registration); tray, launch-at-login and onboarding fields are reserved until later batches. `--theme`, `--hotkey` and `--no-hotkey` remain startup overrides; reload restores the saved theme, not the startup theme override. The `dark`/`light` commands remain session-only. The existing private two-byte desktop IPC is retained, with a new reload opcode that waits for application validation; timeout means the outcome is unknown, not necessarily rejected. Future plugin IPC remains versioned JSON.
+
+### Migration
+
+On startup, if no `usage.ron` exists, valid private `usage.toml` is migrated once. The original remains as a backup. RON takes precedence, including when malformed (no fallback to stale TOML). Explicit reset clears both RON history and the legacy backup. Existing history is not scanned from other locations. Built-in RON themes have identical colors to their TOML predecessors; the old examples remain for compatibility. Custom `.toml` themes can still be loaded with `--theme` or an absolute config theme path. To convert a custom theme without overwriting its original or an existing `.ron`:
+
+```sh
+./target/release/one-more-launcher migrate-theme /absolute/path/custom.toml
+```
+
+Select the resulting RON file by absolute path in `config.ron`. TOML remains linked for legacy migration and can be removed after the compatibility period. No new runtime or background worker is required. Measure binary size and physical footprint again after building.

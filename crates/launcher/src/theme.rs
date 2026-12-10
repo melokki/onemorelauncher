@@ -1,30 +1,11 @@
 //! Single semantic palette and widget styling boundary. Views contain no RGB values.
 use iced::widget::{button, container, text_input};
 use iced::{Border, Color, Theme, theme};
-use serde::Deserialize;
+use oml_config::theme::ThemeFile;
 use std::path::Path;
 
-const DARK: &str = include_str!("../../../themes/forgejo-dark.toml");
-const LIGHT: &str = include_str!("../../../themes/forgejo-light.toml");
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ThemeFile {
-    name: String,
-    background: String,
-    surface: String,
-    foreground: String,
-    muted: String,
-    accent: String,
-    accent_bright: String,
-    selection: String,
-    selection_text: String,
-    border: String,
-    success: String,
-    warning: String,
-    danger: String,
-    secondary: String,
-}
+const DARK: &str = include_str!("../../../themes/forgejo-dark.ron");
+const LIGHT: &str = include_str!("../../../themes/forgejo-light.ron");
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -62,13 +43,23 @@ impl LauncherTheme {
     pub fn light() -> Result<Self, String> { Self::parse(LIGHT) }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::parse(&content).map_err(|e| format!("{}: {e}", path.display()))
+        let file = ThemeFile::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::from_file(file)
     }
 
     pub fn parse(content: &str) -> Result<Self, String> {
-        let file: ThemeFile = toml::from_str(content).map_err(|e| e.to_string())?;
-        if file.name.trim().is_empty() { return Err("theme name must not be empty".into()); }
+        Self::from_file(ThemeFile::parse(content).map_err(|e| e.to_string())?)
+    }
+
+    pub fn from_preference(value: &str) -> Result<Self, String> {
+        match value {
+            "forgejo-dark" => Self::dark(),
+            "forgejo-light" => Self::light(),
+            path => Self::load(Path::new(path)),
+        }
+    }
+
+    fn from_file(file: ThemeFile) -> Result<Self, String> {
         let palette = Palette {
             background: color("background", &file.background)?,
             surface: color("surface", &file.surface)?,
@@ -151,7 +142,8 @@ mod tests {
 
     #[test]
     fn missing_and_unknown_tokens_are_rejected() {
-        assert!(LauncherTheme::parse("name = \"Incomplete\"").is_err());
-        assert!(LauncherTheme::parse(&format!("{DARK}\nextra = \"#ffffff\"")).is_err());
+        assert!(LauncherTheme::parse(r#"(name: "Incomplete")"#).is_err());
+        let invalid = DARK.trim_end().strip_suffix(')').unwrap();
+        assert!(LauncherTheme::parse(&format!(r##"{invalid}extra: "#ffffff",)"##)).is_err());
     }
 }

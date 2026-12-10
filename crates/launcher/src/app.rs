@@ -4,9 +4,10 @@ use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Id, operation};
 use iced::{Element, Event, Size, Subscription, Task, Theme, event, mouse, window};
+use oml_config::{Paths, Preferences};
 use oml_core::{Search, VISIBLE_RESULTS};
 use oml_platform::icons::{self, IconPixels};
-use oml_platform::{Command, applications::{self, Catalogue}};
+use oml_platform::{Command, ipc::Reply, applications::{self, Catalogue}};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -17,6 +18,7 @@ const SCAN_TTL: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub enum Message {
     Command(Command),
+    ReloadConfig(std::sync::mpsc::SyncSender<bool>),
     Opened(window::Id),
     Closed(window::Id),
     Focused(window::Id),
@@ -44,6 +46,8 @@ enum WindowState {
 
 struct App {
     search: Search,
+    paths: Paths,
+    preferences: Preferences,
     history_store: HistoryStore,
     record_pending_launch: bool,
     icons: IconCache,
@@ -70,9 +74,11 @@ pub fn run(
     visible: bool,
     listener: UnixListener,
     hotkey: Option<String>,
+    paths: Paths,
+    preferences: Preferences,
 ) -> iced::Result {
     iced::daemon(
-        move || App::boot(theme.clone(), metrics, visible, &listener, hotkey.as_deref()),
+        move || App::boot(theme.clone(), metrics, visible, &listener, hotkey.as_deref(), paths.clone(), preferences.clone()),
         App::update,
         App::view,
     )
@@ -89,6 +95,8 @@ impl App {
         visible: bool,
         listener: &UnixListener,
         hotkey: Option<&str>,
+        paths: Paths,
+        preferences: Preferences,
     ) -> (Self, Task<Message>) {
         let (sender, receiver) = mpsc::channel(32);
         let ipc_sender = sender.clone();
@@ -96,7 +104,11 @@ impl App {
             std::thread::Builder::new().name("oml-ipc".into()).spawn(move || {
                 let mut sender = ipc_sender;
                 if let Err(error) = oml_platform::ipc::serve(listener, |command| {
-                    sender.try_send(Message::Command(command)).is_ok()
+                    if command == Command::ReloadConfig {
+                        let (ack, reply) = std::sync::mpsc::sync_channel(1);
+                        if sender.try_send(Message::ReloadConfig(ack)).is_err() { return Reply::Rejected; }
+                        reply.recv_timeout(Duration::from_millis(1500)).map_or(Reply::Unknown, Reply::from)
+                    } else { Reply::from(sender.try_send(Message::Command(command)).is_ok()) }
                 }) {
                     eprintln!("IPC listener failed: {error}");
                     let _ = sender.try_send(Message::IpcFailed(error.to_string()));
@@ -136,8 +148,12 @@ impl App {
         }
         let (history_store, history) = HistoryStore::open();
         if metrics { println!("[metrics] usage history: {} entries", history.len()); }
+        let mut search = Search::with_usage(history);
+        search.set_personalized_ranking(preferences.search.personalized_ranking);
         let mut app = Self {
-            search: Search::with_usage(history),
+            search,
+            paths,
+            preferences,
             history_store,
             record_pending_launch: false,
             icons: IconCache::default(),
@@ -225,7 +241,7 @@ impl App {
         let WindowState::Visible(id) = self.window else { return Task::none() };
         if self.launching.is_some() { return Task::none(); }
         self.launching = Some(id);
-        self.record_pending_launch = true;
+        self.record_pending_launch = self.preferences.search.personalized_ranking;
         self.notice = None;
         let launched_path = path.clone();
         background("oml-launch", move || applications::launch(&path), move |result| Message::LaunchFinished(id, launched_path, result))
@@ -328,6 +344,22 @@ impl App {
                     }
                 }
             }
+            Message::ReloadConfig(ack) => {
+                let result = Preferences::load(&self.paths).map_err(|e| e.to_string()).and_then(|prefs| {
+                    let theme = LauncherTheme::from_preference(&prefs.appearance.theme)?;
+                    if prefs.shortcuts != self.preferences.shortcuts {
+                        eprintln!("Shortcut preference changed; restart required in this batch.");
+                    }
+                    if !prefs.search.personalized_ranking { self.record_pending_launch = false; }
+                    self.search.set_personalized_ranking(prefs.search.personalized_ranking);
+                    self.theme = theme;
+                    self.preferences = prefs;
+                    Ok(())
+                });
+                if let Err(error) = &result { eprintln!("Configuration reload rejected: {error}"); }
+                let _ = ack.send(result.is_ok());
+                Task::none()
+            }
             Message::Command(Command::Open) => {
                 self.wants_window = true;
                 if let WindowState::Visible(id) = self.window {
@@ -385,7 +417,7 @@ impl App {
             }
             Message::Unfocused(id) if self.is_visible(id) && self.has_focus => {
                 self.has_focus = false;
-                self.dismiss()
+                if self.preferences.general.dismiss_on_focus_loss { self.dismiss() } else { Task::none() }
             }
             Message::Unfocused(id) if self.window == WindowState::Opening(id) => {
                 self.has_focus = false;

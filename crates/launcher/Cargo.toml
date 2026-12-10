@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 oml-core.workspace = true
+oml-config.workspace = true
 oml-platform.workspace = true
 iced.workspace = true
 serde.workspace = true

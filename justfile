@@ -45,3 +45,7 @@ bench-search:
 # Clear local usage history through the running daemon.
 reset-history:
     ./target/release/one-more-launcher reset-history
+
+# Validate and apply saved live preferences in the resident launcher.
+reload-config:
+    ./target/release/one-more-launcher reload-config

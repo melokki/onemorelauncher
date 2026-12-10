@@ -32,7 +32,7 @@ impl UsageHistory {
         })
     }
 
-    /// Non-UTF-8 paths can still be launched, but are not stored in TOML history.
+    /// Non-UTF-8 paths can still be launched, but are not stored in usage history.
     pub fn record(&mut self, path: &Path, now: u64) -> bool {
         let Some(key) = path.to_str().filter(|key| path.is_absolute() && key.len() <= MAX_PATH_BYTES) else { return false; };
         if !self.entries.contains_key(key) && self.entries.len() >= MAX_ENTRIES {

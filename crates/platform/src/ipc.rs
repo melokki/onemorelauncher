@@ -13,6 +13,17 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const MAGIC: u8 = 0xA1; // Protocol v1. Reject unknown versions.
 const ACCEPTED: u8 = 1;
 const REJECTED: u8 = 0;
+const UNKNOWN: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply { Accepted, Rejected, Unknown }
+
+impl From<bool> for Reply {
+    fn from(accepted: bool) -> Self {
+        if accepted { Self::Accepted } else { Self::Rejected }
+    }
+}
+
 
 #[derive(Debug)]
 pub struct Endpoint {
@@ -123,8 +134,10 @@ impl Endpoint {
         })?;
         if response == [ACCEPTED] {
             Ok(())
+        } else if response == [UNKNOWN] {
+            Err(io::Error::other("daemon response timed out; configuration outcome unknown"))
         } else {
-            Err(io::Error::other("daemon rejected command (busy or incompatible protocol)"))
+            Err(io::Error::other("daemon rejected command (busy, invalid configuration or incompatible protocol)"))
         }
     }
 }
@@ -152,8 +165,8 @@ fn remove_socket(path: &Path) -> io::Result<()> {
 }
 
 /// One blocking worker, no timers or polling while idle. Commands are bounded
-/// and allowlisted, not shell input. The callback must return promptly.
-pub fn serve(listener: UnixListener, mut dispatch: impl FnMut(Command) -> bool) -> io::Result<()> {
+/// and allowlisted, not shell input. The callback must finish within the client timeout. Reload waits for application validation.
+pub fn serve(listener: UnixListener, mut dispatch: impl FnMut(Command) -> Reply) -> io::Result<()> {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -166,14 +179,15 @@ pub fn serve(listener: UnixListener, mut dispatch: impl FnMut(Command) -> bool) 
     }
 }
 
-fn handle(mut stream: UnixStream, dispatch: &mut impl FnMut(Command) -> bool) -> io::Result<()> {
+fn handle(mut stream: UnixStream, dispatch: &mut impl FnMut(Command) -> Reply) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut request = [0; 2];
     stream.read_exact(&mut request)?;
-    let accepted = request[0] == MAGIC
-        && Command::from_wire(request[1]).is_some_and(dispatch);
-    stream.write_all(&[if accepted { ACCEPTED } else { REJECTED }])
+    let reply = if request[0] == MAGIC {
+        Command::from_wire(request[1]).map_or(Reply::Rejected, dispatch)
+    } else { Reply::Rejected };
+    stream.write_all(&[match reply { Reply::Accepted => ACCEPTED, Reply::Rejected => REJECTED, Reply::Unknown => UNKNOWN }])
 }
 
 #[cfg(test)]
@@ -219,11 +233,23 @@ mod tests {
         let worker = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut observed = Vec::new();
-            handle(stream, &mut |command| { observed.push(command); true }).unwrap();
+            handle(stream, &mut |command| { observed.push(command); Reply::Accepted }).unwrap();
             observed
         });
         endpoint.send(Command::Toggle).unwrap();
         assert_eq!(worker.join().unwrap(), vec![Command::Toggle]);
+    }
+
+    #[test]
+    fn reload_reply_reflects_application_outcome() {
+        for (reply, wire) in [(Reply::Accepted, ACCEPTED), (Reply::Rejected, REJECTED), (Reply::Unknown, UNKNOWN)] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(&[MAGIC, Command::ReloadConfig as u8]).unwrap();
+            handle(server, &mut |command| { assert_eq!(command, Command::ReloadConfig); reply }).unwrap();
+            let mut response = [0];
+            client.read_exact(&mut response).unwrap();
+            assert_eq!(response, [wire]);
+        }
     }
 
     #[test]

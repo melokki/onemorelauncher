@@ -19,6 +19,7 @@ pub enum Command {
     Start = 7,
     Status = 8,
     ResetHistory = 9,
+    ReloadConfig = 10,
 }
 
 impl Command {
@@ -33,6 +34,7 @@ impl Command {
             "start" => Some(Self::Start),
             "status" => Some(Self::Status),
             "reset-history" => Some(Self::ResetHistory),
+            "reload-config" => Some(Self::ReloadConfig),
             _ => None,
         }
     }
@@ -52,6 +54,7 @@ impl Command {
             7 => Some(Self::Start),
             8 => Some(Self::Status),
             9 => Some(Self::ResetHistory),
+            10 => Some(Self::ReloadConfig),
             _ => None,
         }
     }
@@ -63,7 +66,7 @@ mod tests {
 
     #[test]
     fn commands_round_trip() {
-        for name in ["open", "close", "toggle", "dark", "light", "quit", "start", "status", "reset-history"] {
+        for name in ["open", "close", "toggle", "dark", "light", "quit", "start", "status", "reset-history", "reload-config"] {
             let command = Command::parse(name).unwrap();
             assert_eq!(Command::from_wire(command as u8), Some(command));
         }

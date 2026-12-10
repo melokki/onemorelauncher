@@ -1,9 +1,9 @@
 //! Versioned, private usage data. Only the single-instance primary writes it.
 use oml_core::UsageHistory;
 use serde::{Deserialize, Serialize};
-use std::{fs::{self, DirBuilder, File, OpenOptions}, io::{self, Read, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use oml_config::{Paths, decode, encode, read_private, write_atomic, write_new};
+use std::{io, path::{Path, PathBuf}};
 
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const VERSION: u32 = 1;
 
 #[derive(Deserialize)]
@@ -26,7 +26,7 @@ pub struct HistoryStore {
 
 impl HistoryStore {
     pub fn open() -> (Self, UsageHistory) {
-        let directory = state_directory();
+        let directory = Paths::for_user().ok().map(|paths| paths.state);
         let mut store = Self { directory, writable: true };
         match store.directory().and_then(load) {
             Ok(history) => (store, history),
@@ -50,79 +50,58 @@ impl HistoryStore {
 
     /// Reset may intentionally replace a malformed or newer history file.
     pub fn reset(&mut self) -> io::Result<()> {
-        save(self.directory()?, &UsageHistory::default())?;
+        let directory = self.directory()?;
+        save(directory, &UsageHistory::default())?;
+        // Explicit reset also removes the migration backup so history is not retained.
+        match std::fs::remove_file(directory.join("usage.toml")) {
+            Ok(()) => {},
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e),
+        }
         self.writable = true;
         Ok(())
     }
 }
 
-fn state_directory() -> Option<PathBuf> {
-    let home = || std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute());
-    #[cfg(target_os = "macos")]
-    let base = home()?.join("Library/Application Support");
-    #[cfg(not(target_os = "macos"))]
-    let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|path| path.is_absolute())
-        .or_else(|| home().map(|path| path.join(".local/state")))?;
-    Some(base.join("one-more-launcher"))
+fn load(directory: &Path) -> io::Result<UsageHistory> {
+    let destination = directory.join("usage.ron");
+    let stored: StoredHistory = match read_private(&destination) {
+        Ok(content) => decode(&content)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let legacy = match read_private(&directory.join("usage.toml")) {
+                Ok(content) => content,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(UsageHistory::default()),
+                Err(error) => return Err(error),
+            };
+            let stored: StoredHistory = toml::from_str(&legacy).map_err(io::Error::other)?;
+            validate(&stored)?;
+            // Single primary writer. Never overwrite an existing RON file or the original TOML.
+            write_new(&destination, &encode(&HistoryToSave { version: VERSION, history: &stored.history })?)?;
+            stored
+        }
+        Err(error) => return Err(error),
+    };
+    validate(&stored)?;
+    Ok(stored.history)
 }
 
-fn private_directory(directory: &Path) -> io::Result<()> {
-    if let Some(parent) = directory.parent() { fs::create_dir_all(parent)?; }
-    match DirBuilder::new().mode(0o700).create(directory) {
-        Ok(()) => {},
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
-        Err(error) => return Err(error),
-    }
-    let metadata = fs::symlink_metadata(directory)?;
-    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "usage directory must be private (0700) and not a symlink"));
+fn validate(stored: &StoredHistory) -> io::Result<()> {
+    if stored.version != VERSION || !stored.history.validate() {
+        return Err(io::Error::other("unsupported or invalid usage history"));
     }
     Ok(())
 }
 
-fn load(directory: &Path) -> io::Result<UsageHistory> {
-    private_directory(directory)?;
-    let path = directory.join("usage.toml");
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(UsageHistory::default()),
-        Err(error) => return Err(error),
-    };
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.len() > MAX_FILE_BYTES {
-        return Err(io::Error::other("usage file must be a private regular file within the size limit"));
-    }
-    let mut content = String::new();
-    File::open(path)?.take(MAX_FILE_BYTES + 1).read_to_string(&mut content)?;
-    if content.len() as u64 > MAX_FILE_BYTES { return Err(io::Error::other("usage file exceeds size limit")); }
-    let stored: StoredHistory = toml::from_str(&content).map_err(io::Error::other)?;
-    if stored.version != VERSION || !stored.history.validate() {
-        return Err(io::Error::other("unsupported or invalid usage history"));
-    }
-    Ok(stored.history)
-}
-
 fn save(directory: &Path, history: &UsageHistory) -> io::Result<()> {
-    private_directory(directory)?;
     if !history.validate() { return Err(io::Error::other("invalid usage history")); }
-    let content = toml::to_string(&HistoryToSave { version: VERSION, history }).map_err(io::Error::other)?;
-    if content.len() as u64 > MAX_FILE_BYTES { return Err(io::Error::other("usage file exceeds size limit")); }
-    let destination = directory.join("usage.toml");
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let temporary = directory.join(format!(".usage-{}-{nonce}.tmp", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    let result = (|| {
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &destination)
-    })();
-    if result.is_err() { let _ = fs::remove_file(&temporary); }
-    result
+    write_atomic(&directory.join("usage.ron"), &encode(&HistoryToSave { version: VERSION, history })?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oml_config::private_directory;
+    use std::{fs::{self, OpenOptions}, io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}, time::{SystemTime, UNIX_EPOCH}};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     struct Temp(PathBuf);
@@ -143,9 +122,25 @@ mod tests {
         assert!(history.record(path, 100));
         save(&temp.0, &history).unwrap();
         assert_eq!(load(&temp.0).unwrap().score(path, 100), 15);
-        assert_eq!(fs::metadata(temp.0.join("usage.toml")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(temp.0.join("usage.ron")).unwrap().permissions().mode() & 0o777, 0o600);
         let mut store = HistoryStore { directory: Some(temp.0.clone()), writable: true };
         store.reset().unwrap();
+        assert!(load(&temp.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_legacy_once_and_reset_does_not_restore_it() {
+        let temp = Temp::new();
+        let mut history = UsageHistory::default();
+        let app = Path::new("/Applications/Test.app");
+        assert!(history.record(app, 100));
+        let legacy = toml::to_string(&HistoryToSave { version: VERSION, history: &history }).unwrap();
+        write_new(&temp.0.join("usage.toml"), &legacy).unwrap();
+        assert_eq!(load(&temp.0).unwrap().score(app, 100), 15);
+        assert_eq!(fs::read_to_string(temp.0.join("usage.toml")).unwrap(), legacy);
+        let mut store = HistoryStore { directory: Some(temp.0.clone()), writable: true };
+        store.reset().unwrap();
+        assert!(!temp.0.join("usage.toml").exists());
         assert!(load(&temp.0).unwrap().is_empty());
     }
 
@@ -153,14 +148,14 @@ mod tests {
     fn corrupt_history_preserved_until_explicit_reset() {
         let temp = Temp::new();
         private_directory(&temp.0).unwrap();
-        let path = temp.0.join("usage.toml");
+        let path = temp.0.join("usage.ron");
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).unwrap();
-        file.write_all(b"broken TOML [").unwrap();
+        file.write_all(b"broken RON [").unwrap();
         drop(file);
         assert!(load(&temp.0).is_err());
         let mut store = HistoryStore { directory: Some(temp.0.clone()), writable: false };
         store.save(&UsageHistory::default()).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "broken TOML [");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "broken RON [");
         store.reset().unwrap();
         assert!(load(&temp.0).unwrap().is_empty());
     }
