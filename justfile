@@ -78,3 +78,7 @@ install-local: build
     install -m 755 target/release/one-more-launcher "$HOME/.local/bin/one-more-launcher"
     install -m 755 target/release/one-more-launcher-manager "$HOME/.local/bin/one-more-launcher-manager"
     @echo 'Installed. Open ~/.local/bin/one-more-launcher-manager to complete setup.'
+
+# GUI-independent protocol and manifest tests.
+test-sdk:
+    cargo test -p oml-plugin-sdk

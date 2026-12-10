@@ -1,0 +1,12 @@
+(
+    id: "org.onemorelauncher.calculator",
+    name: "Calculator",
+    version: "0.1.0",
+    publisher: "One More Launcher",
+    description: "Evaluate expressions directly from the launcher.",
+    protocol: 1,
+    executable: "oml-plugin-calculator",
+    lifecycle: OnDemand,
+    capabilities: [ClipboardWrite],
+    activation: [Explicit, Prefix("calc"), MathExpression],
+)

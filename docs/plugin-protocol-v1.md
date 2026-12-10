@@ -1,0 +1,40 @@
+# Plugin protocol v1 (Batch 11)
+
+The `oml-plugin-sdk` crate is the typed contract for native Rust plugins. It is not a runtime, installer, or public stable SDK yet. It has no GUI, process, network or async runtime dependencies. The Launcher and Manager do not link it in Batch 11. The official plugin repository will consume a pinned SDK revision when introduced. A manifest is a declaration and is not a sandbox, an authenticity check or proof of the implementation language.
+
+## Package manifest
+
+`plugin.ron` is readable before executing a package. See `crates/plugin-sdk/examples/manifest.ron`. It specifies an ASCII namespaced ID, display metadata, SemVer package version, exact protocol version, executable basename, lifecycle, capabilities and activation rules. The reader limits input to 64 KiB, rejects unknown fields, unsupported versions, duplicate rules/capabilities and path traversal. A future installer must additionally verify the package, target platform, regular executable file, symlinks, permissions and provenance before activation. Package version and wire protocol version are independent.
+
+Activation rules are explicit mode selection, an exact prefix token followed by whitespace, or a host-owned math-expression classifier. None activates automatically until the user enables the plugin. Background lifecycle requires declared Background capability and separate user opt-in. Prefix conflicts and automatic activation policy are host concerns for Batch 12/13. OnDemand starts only when relevant and may remain alive through the current result/action interaction; Session lasts at most the visible launcher session; Background is separately authorized. Disabled plugins have no process.
+
+## Framing
+
+Host writes UTF-8 newline-delimited JSON to stdin; plugin writes responses to stdout. stderr is diagnostics only. One frame contains exactly one JSON value followed by LF; JSON escaping handles embedded newlines. Max payload 256 KiB (excluding LF), including all results. Empty EOF is normal; malformed or truncated frames close the connection. The reader consumes at most the limit plus one byte per frame. Runtime must enforce deadlines, bound stderr, and terminate/reap children on failure; a size limit alone is not a timeout.
+
+Every request has a nonzero ID, unique within a connection. Responses echo that ID. A request receives exactly one terminal response. Requests and responses use an envelope with a nested `message` tagged by `type` and optional `data`. A plugin must first accept `hello`, then answer `ready` with its exact manifest ID and supported version. Any mismatch fails the handshake. Host performs semantic validation after decoding. Unknown fields/types fail closed. No unsolicited messages or streaming partial results in v1.
+
+```json
+{"id":1,"message":{"type":"hello","data":{"protocol":1}}}
+{"id":1,"message":{"type":"ready","data":{"protocol":1,"plugin_id":"org.onemorelauncher.calculator"}}}
+{"id":2,"message":{"type":"query","data":{"text":"2+2","mode":null,"limit":6,"context":null}}}
+{"id":2,"message":{"type":"results","data":{"items":[{"id":"answer","title":"4","subtitle":"2+2","preview":null,"actions":[{"id":"copy","label":"Copy result"}]}]}}}
+{"id":3,"message":{"type":"invoke","data":{"query_id":2,"result_id":"answer","action_id":"copy"}}}
+{"id":3,"message":{"type":"invoked","data":{"outcome":{"type":"copy_text","data":"4"}}}}
+{"id":4,"message":{"type":"shutdown"}}
+{"id":4,"message":{"type":"ack"}}
+```
+
+The first action is primary; other actions are available to the action palette. Result IDs and action IDs are unique in their scope. The host routes actions only for the current accepted query and verifies the result/action IDs. `cancel` targets a pending request and has its own ID; the plugin acknowledges cancellation and returns a terminal `cancelled` error for the target if still pending. If already completed, cancellation is a no-op. The host always ignores stale results, even if cancellation races completion. Runtime may terminate an unresponsive plugin. On `shutdown`, acknowledge then exit. The protocol is asynchronous-capable, not an async runtime dependency.
+
+## Context and host effects
+
+A query can include a dedicated mode, text, result limit (1–64), and optional invocation context (`cwd`, string arguments). Context is sent only to a plugin with the granted InvocationContext capability and when the user explicitly invokes it with that context. Never send inherited environment variables or unrelated query history by default. Context is untrusted data, not an authorization credential. This is generic groundwork for future Just/terminal workflows, not an Editorial dependency.
+
+`Outcome` supports Done, CopyText, OpenUrl, Navigate and ReplaceQuery. Host-side clipboard and URL effects require separately granted manifest capabilities. Host must validate URLs (allowlisted schemes), navigation, text size, request ownership and current selection. No generic host shell-execution command. A native plugin can itself access the user's OS privileges unless sandboxed separately; users must trust installed code. Source builds can execute build scripts and dependencies too.
+
+Declarative preference schemas, registry metadata, installation, background event delivery, actual runtime scheduling and OS effects are intentionally deferred. Background lifecycle can be declared but is not implemented. v1 is an internal initial contract and may change before public release; version incompatible wire changes explicitly.
+
+## Development
+
+`just test-sdk` runs protocol/manifest contract tests. `just check`, `just test`, `just lint` and `just check-boundaries` remain the workspace gates. `cargo tree -p oml-plugin-sdk` shows its small dependency graph. No plugin is installed or executed by this batch.

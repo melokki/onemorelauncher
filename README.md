@@ -319,3 +319,9 @@ Launch at login creates a per-user entry for the installed launcher only: `~/Lib
 The Manager owns the two setup-only preferences; it does not need to reload the daemon to change them. Entry changes are rolled back if preference saving fails where possible. If saved state and entry diverge, General shows a repair action. External concurrent edits and OS-level startup restrictions are not fully transactional.
 
 Before removing a local installation, disable launch at login in Manager, close Manager, quit the launcher, then remove the two installed binaries. Configuration is retained. Test next-login behaviour on the actual desktop; Linux desktop support and macOS Login Items permissions may affect startup.
+
+### Batch 11: plugin SDK foundation
+
+The GUI-independent `oml-plugin-sdk` crate defines static RON manifests and versioned, bounded JSON-line IPC. It is not linked into either desktop executable yet. See [the protocol contract](docs/plugin-protocol-v1.md) and run `just test-sdk` for its regression tests. No plugins are installed or started in this batch.
+
+To start the installed daemon without keeping a terminal attached, open the Manager and use **Start launcher**, or run `nohup ~/.local/bin/one-more-launcher start >/dev/null 2>&1 &` and `disown` in fish. Quit via the menu bar or `~/.local/bin/one-more-launcher quit`. Local installation currently installs binaries, not a Finder application bundle.
