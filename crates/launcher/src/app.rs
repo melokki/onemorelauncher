@@ -136,9 +136,39 @@ pub fn run(
     )
     .title(|_: &App, _: window::Id| String::from("One More Launcher"))
     .theme(App::theme)
-    .style(|app, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: app.theme.palette.foreground })
+    .style(|app, _| iced::theme::Style {
+        // On macOS the compositor clips the opaque backing surface. Fill
+        // beneath the antialiased panel border so no black fringe survives.
+        background_color: if cfg!(target_os = "macos") {
+            app.theme.palette.background
+        } else {
+            iced::Color::TRANSPARENT
+        },
+        text_color: app.theme.palette.foreground,
+    })
     .subscription(App::subscription)
     .run()
+}
+
+/// Shape only this launcher window, on Iced's window event thread. No timers,
+/// retained native handles, or renderer changes.
+fn native_window_shape(id: window::Id) -> Task<Message> {
+    #[cfg(target_os = "macos")]
+    {
+        window::run(id, |handle| {
+            if let Err(error) = oml_platform::window_shape::round_launcher_window(
+                handle,
+                f64::from(window_layout::RADIUS),
+            ) {
+                eprintln!("Cannot round native launcher window: {error}");
+            }
+        }).discard()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        Task::none()
+    }
 }
 
 impl App {
@@ -673,14 +703,14 @@ impl App {
                 if self.wants_window {
                     let activation = self.pending_activation.take().map_or_else(Task::none, |value| self.open_plugin(value));
                     let index = self.refresh_activation(id);
-                    Task::batch([window::gain_focus(id), operation::focus(Id::new(SEARCH_ID)), activation, index])
+                    Task::batch([native_window_shape(id), window::gain_focus(id), operation::focus(Id::new(SEARCH_ID)), activation, index])
                 } else {
                     self.reconcile()
                 }
             }
             Message::ResizeFinished(id) if self.is_visible(id) => {
                 self.resize_pending = false;
-                Task::none()
+                native_window_shape(id)
             }
             Message::Focused(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
                 self.has_focus = true;

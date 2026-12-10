@@ -1,10 +1,10 @@
 # Launcher window and plugin timing baseline
 
 The launcher uses a 620 logical-pixel width, a 14px outer radius, an opaque theme
-surface on a transparent window, and 40px application rows. A 2px clear
-inset separates the rounded panel from the native surface edge; the 620px
-outer width and 14px total content inset are preserved. This is a visual
-experiment, not a confirmed native shadow fix. The Manager and
+surface on a transparent window, and 40px application rows. On macOS, the
+panel is flush with the native surface; other platforms retain the 2px clear
+inset. The 620px outer width and 14px total content inset are preserved.
+The Manager and
 shared keycap implementation are unchanged. The application list keeps a steady
 420px height when results exist; settled empty results and plugin/action views
 request a smaller height. A single settled plugin result uses 216px instead
@@ -15,8 +15,11 @@ rows exist. The Actions viewport follows the same centered selection rule as
 application search. Existing keycaps and keyboard/wheel controls are unchanged.
 Position is restored after the resize where the window system exposes it;
 Wayland controls placement itself. No resize animation, blur or periodic timer
-is introduced. Native transparency, shadow and geometry require testing with
-tiny-skia on each compositor (transparent corners may not work everywhere).
+is introduced. On macOS, the launcher uses a non-opaque AppKit window
+and clips the native content layer to the same 14-point radius as the panel. This avoids depending
+on alpha support in the software framebuffer. The panel is flush with the
+window and the background underneath matches the theme. Linux retains the
+previous layout; its compositor behaviour needs separate native validation.
 
 ## Measure before changing process lifecycle
 
@@ -56,8 +59,8 @@ Regression checks: `just check`, `just test`, `just lint`, `just check-dev`,
 ## Batch 23 visual acceptance (native desktop)
 
 - Open and dismiss repeatedly in both themes; check the rounded panel against
-  light and dark backgrounds, including at non-integer display scaling. The
-  compositor may still draw a rectangular native outline or shadow.
+  light and dark backgrounds, including at non-integer display scaling.
+  On macOS the background must be visible outside all four rounded corners.
 - Navigate the application list by keyboard and wheel from first to last result;
   the indicator should follow the visible range and disappear for six or fewer
   results. Search field and footer must not shift horizontally.
@@ -73,4 +76,17 @@ Regression checks: `just check`, `just test`, `just lint`, `just check-dev`,
 - Repeat on macOS and Linux (including Wayland where available). Do not treat
   passing geometry unit tests as evidence of correct native compositing.
 
-Known limitation: the native outer rectangle remains visible in the supplied macOS screenshots; native transparency requires further investigation.
+## Native corner acceptance (macOS)
+
+- Open over a white or strongly coloured background and over a dark background.
+- Confirm that all four outside corners reveal the desktop and no black frame
+  appears around the panel. A normal native shadow is acceptable.
+- Check the app list, calculator result, empty results and Actions palette.
+- Resize between modes repeatedly, dismiss, reopen and switch themes.
+- Verify Retina/non-Retina scaling where available and ensure focus still works.
+- Check the launcher log for `Cannot round native launcher window` errors.
+
+This change uses native clipping, not per-pixel alpha in softbuffer. The
+renderer, window lifetime and Manager layout are unchanged. Do not mark the
+issue resolved before a native visual check. Linux is not addressed by this
+macOS-specific bridge.

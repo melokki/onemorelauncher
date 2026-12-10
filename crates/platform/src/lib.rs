@@ -8,6 +8,8 @@ pub mod tray;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Hotkey;
+#[cfg(target_os = "macos")]
+pub mod window_shape;
 
 pub use oml_ipc::Command;
 

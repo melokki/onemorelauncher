@@ -175,8 +175,8 @@ fn rounded_panel(p: Palette) -> container::Style {
     p.panel().border(Border { color: p.border, width: 1.0, radius: window_layout::RADIUS.into() })
 }
 
-// One shell for every view. The clear inset is an experiment for native edge
-// artifacts; it does not override the compositor's shadow or window shape.
+// One shell for every view. The macOS native mask clips the actual surface;
+// the inset on other platforms remains independent of the compositor.
 fn panel<'a>(content: Column<'a, Message>, p: Palette) -> Element<'a, Message> {
     let content = content
         .spacing(9)

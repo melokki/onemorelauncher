@@ -7,7 +7,11 @@ pub const APP_ROW_HEIGHT: u16 = 40;
 pub const PLUGIN_ROW_HEIGHT: u16 = 46;
 pub const ACTION_ROW_HEIGHT: u16 = 40;
 pub const RADIUS: f32 = 14.0;
-// Keep the panel's antialiased edge away from the native surface boundary.
+// macOS clips the native surface itself. Keep the drawn panel flush with
+// that mask; on other platforms retain the previous transparent inset.
+#[cfg(target_os = "macos")]
+pub const PANEL_INSET: u16 = 0;
+#[cfg(not(target_os = "macos"))]
 pub const PANEL_INSET: u16 = 2;
 pub const CONTENT_PADDING: u16 = 14 - PANEL_INSET;
 pub const ROW_GAP: u16 = 3;
