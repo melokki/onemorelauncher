@@ -22,10 +22,10 @@ fn desktop_executables_have_independent_dependency_graphs() {
         assert!(contains_package(&launcher, common));
         assert!(contains_package(&manager, common));
     }
-    for forbidden in ["one-more-launcher-manager", "oml-plugin-installer", "oml-plugin-sdk", "reqwest", "wgpu", "iced_wgpu"] {
+    for forbidden in ["one-more-launcher-manager", "oml-plugin-installer", "oml-plugin-sdk", "oml-plugin-runtime", "reqwest", "wgpu", "iced_wgpu"] {
         assert!(!contains_package(&launcher, forbidden), "resident dependency: {forbidden}");
     }
-    for forbidden in ["one-more-launcher", "oml-platform", "oml-core", "oml-plugin-sdk", "tray-icon", "global-hotkey", "wgpu", "iced_wgpu"] {
+    for forbidden in ["one-more-launcher", "oml-platform", "oml-core", "oml-plugin-sdk", "oml-plugin-runtime", "tray-icon", "global-hotkey", "wgpu", "iced_wgpu"] {
         assert!(!contains_package(&manager, forbidden), "manager dependency: {forbidden}");
     }
 }

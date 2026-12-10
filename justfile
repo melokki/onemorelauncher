@@ -83,3 +83,7 @@ test-packaging:
 # GUI-independent protocol and manifest tests.
 test-sdk:
     cargo test -p oml-plugin-sdk
+
+# Native process/protocol tests; fixture is never installed.
+test-runtime:
+    cargo test -p oml-plugin-runtime --features test-peer

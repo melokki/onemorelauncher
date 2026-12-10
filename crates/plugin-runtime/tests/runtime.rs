@@ -1,0 +1,113 @@
+#![cfg(feature = "test-peer")]
+use oml_plugin_runtime::{Approval, Cancellation, Package, Session, discover};
+use oml_plugin_sdk::{manifest::Capability, protocol::{Invocation, Outcome, Query}};
+use std::{fs, io, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Fixture { root: PathBuf, id: String }
+impl Fixture {
+    fn new(name: &str, lifecycle: &str, caps: &str) -> Self {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("oml-runtime-{}-{nonce}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let id = format!("org.example.{name}");
+        let directory = root.join(&id);
+        fs::create_dir_all(&directory).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_oml-runtime-test-peer"), directory.join("peer")).unwrap();
+        fs::write(directory.join("plugin.ron"), format!(r#"(id: "{id}", name: "Fixture", version: "0.1.0", publisher: "Tests", description: "Native test peer", protocol: 1, executable: "peer", lifecycle: {lifecycle}, capabilities: [{caps}], activation: [Explicit])"#)).unwrap();
+        Self { root, id }
+    }
+    fn package(&self) -> Package { Package::load(&self.root, &self.id).unwrap() }
+    fn start(&self, caps: Vec<Capability>, timeout: Duration) -> Session {
+        Session::start(&self.package(), Approval { enabled: true, capabilities: caps }, timeout, &Cancellation::default()).unwrap()
+    }
+}
+impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
+fn query(text: &str) -> Query { Query { text: text.into(), mode: None, limit: 6, context: None } }
+fn invocation(id: u64) -> Invocation { Invocation { query_id: id, result_id: "answer".into(), action_id: "copy".into() } }
+const NORMAL: Duration = Duration::from_secs(3);
+
+#[test]
+fn discovers_without_starting_and_rejects_disabled_or_background() {
+    let fixture = Fixture::new("normal", "OnDemand", "ClipboardWrite");
+    let found = discover(&fixture.root).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1.as_ref().unwrap().manifest().id, fixture.id);
+    assert!(Session::start(&fixture.package(), Approval::default(), NORMAL, &Cancellation::default()).is_err());
+    let background = Fixture::new("background", "Background", "Background");
+    assert!(Session::start(&background.package(), Approval { enabled: true, capabilities: vec![Capability::Background] }, NORMAL, &Cancellation::default()).is_err());
+    assert!(Session::start(&fixture.package(), Approval { enabled: true, capabilities: vec![Capability::OpenUrl] }, NORMAL, &Cancellation::default()).is_err());
+    let path = fixture.root.join(&fixture.id).join("peer");
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", path).unwrap();
+    assert!(Package::load(&fixture.root, &fixture.id).is_err());
+}
+
+#[test]
+fn handshake_query_latest_action_and_shutdown() {
+    let fixture = Fixture::new("normal", "Session", "ClipboardWrite");
+    let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);
+    let cancel = Cancellation::default();
+    let first = session.query(query("first"), &cancel).unwrap();
+    let second = session.query(query("second"), &cancel).unwrap();
+    assert_eq!(second.items[0].title, "second");
+    assert!(session.invoke(invocation(first.query_id), &cancel).is_err());
+    assert_eq!(session.invoke(invocation(second.query_id), &cancel).unwrap(), Outcome::CopyText("fixture answer".into()));
+    assert!(session.invoke(invocation(second.query_id), &cancel).is_err());
+    session.shutdown().unwrap();
+}
+
+#[test]
+fn rejects_unauthorized_context_and_effects() {
+    let fixture = Fixture::new("normal", "OnDemand", "ClipboardWrite, InvocationContext");
+    let mut session = fixture.start(vec![], NORMAL);
+    let cancel = Cancellation::default();
+    let mut context_query = query("private");
+    context_query.context = Some(Default::default());
+    assert!(session.query(context_query, &cancel).is_err());
+    let batch = session.query(query("public"), &cancel).unwrap();
+    assert_eq!(session.invoke(invocation(batch.query_id), &cancel).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(session.pid(), None);
+}
+
+#[test]
+fn wrong_handshake_is_rejected() {
+    let fixture = Fixture::new("wrong", "OnDemand", "");
+    assert!(Session::start(&fixture.package(), Approval { enabled: true, capabilities: vec![] }, NORMAL, &Cancellation::default()).is_err());
+}
+
+#[test]
+fn crashes_and_invalid_responses_close_the_connection() {
+    for name in ["crash", "malformed", "oversized", "badid"] {
+        let fixture = Fixture::new(name, "OnDemand", "");
+        let mut session = fixture.start(vec![], NORMAL);
+        assert!(session.query(query("test"), &Cancellation::default()).is_err());
+        assert_eq!(session.pid(), None);
+    }
+}
+
+#[test]
+fn timeout_applies_even_to_trickling_responses() {
+    for name in ["timeout", "trickle"] {
+        let fixture = Fixture::new(name, "OnDemand", "");
+        let mut session = fixture.start(vec![], Duration::from_secs(1));
+        let start = Instant::now();
+        assert_eq!(session.query(query("test"), &Cancellation::default()).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < NORMAL);
+        assert_eq!(session.pid(), None);
+    }
+}
+
+#[test]
+fn cancellation_stops_inflight_query() {
+    let fixture = Fixture::new("timeout", "OnDemand", "");
+    let mut session = fixture.start(vec![], NORMAL);
+    let cancel = Cancellation::default();
+    let worker_token = cancel.clone();
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        worker_token.cancel();
+    });
+    assert!(session.query(query("cancel"), &cancel).is_err());
+    worker.join().unwrap();
+    assert_eq!(session.pid(), None);
+}

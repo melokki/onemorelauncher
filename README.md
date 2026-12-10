@@ -341,3 +341,7 @@ No existing desktop login file is rewritten: `~/.local/bin/one-more-launcher sta
 Run `just test-packaging` for filesystem regression tests with fake binaries, temporary homes, and simulated macOS/Linux layouts. Actual desktop activation, Dock behaviour, session startup, and running without a terminal need native tests. Run `just check`, `just test`, `just lint`, and `just check-boundaries` before installing.
 
 To remove a local installation: first disable Launch at login in Manager, close Manager, and quit launcher. On macOS, remove the two CLI symlinks and the installer-managed app from your home Applications directory. On Linux, remove the two installed binaries and the installer-managed `local.one-more-launcher.desktop` entry. Configuration is retained. Do not remove any foreign desktop or startup file.
+
+### Batch 12 — Native plugin runtime
+
+The GUI-independent `oml-plugin-runtime` crate adds explicit local package discovery, process handshakes, bounded protocol exchanges, cancellation, stale-action rejection and host-effect authorization. It is not linked into either desktop executable until search integration, so normal daily launcher behaviour is unchanged. See [runtime design and tests](docs/plugin-runtime.md). Run `just test-runtime` for native process tests. Background plugins, installation and the graphical plugin search remain future work.

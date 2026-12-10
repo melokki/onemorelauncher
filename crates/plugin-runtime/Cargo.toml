@@ -1,0 +1,21 @@
+[package]
+name = "oml-plugin-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+oml-plugin-sdk.workspace = true
+
+[[bin]]
+name = "oml-runtime-test-peer"
+path = "tests/support/peer.rs"
+test = false
+bench = false
+required-features = ["test-peer"]
+
+[features]
+test-peer = []
+
+[lints]
+workspace = true
