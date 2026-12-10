@@ -128,20 +128,41 @@ pub fn state<'a>(artwork: &Artwork, art: Art, title: &'static str, detail: &'sta
         .align_x(iced::alignment::Horizontal::Center).spacing(8)).width(Length::Fill).align_x(iced::alignment::Horizontal::Center).padding([24,12])]
 }
 
+/// Shared Manager page and section heading styles.
+pub fn heading<'a>(value: &'a str, p: Palette) -> Element<'a, Message> {
+    text(value).size(24).color(p.foreground).into()
+}
+
+pub fn section(value: &'static str, p: Palette) -> Element<'static, Message> {
+    text(value).size(16).color(p.foreground).into()
+}
+
 pub fn preference<'a>(title: &'a str, detail: &'a str, control: Element<'a, Message>, p: Palette) -> Element<'a, Message> {
-    let mut labels = column![text(title).size(15).color(p.foreground)].spacing(4).width(Length::Fill);
+    let mut labels = column![text(title).size(m::BODY).color(p.foreground)].spacing(4).width(Length::Fill);
     if !detail.is_empty() { labels = labels.push(text(detail).size(m::CAPTION).color(p.muted)); }
     row![labels, control].spacing(16).align_y(Alignment::Center).into()
 }
 
-/// Shared grouped rows. The caller supplies real controls and state.
+/// Shared grouped rows. Each row owns its insets; separators share the same
+/// horizontal inset and the outside surface is drawn exactly once.
 pub fn group<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>, p: Palette) -> Element<'a, Message> {
-    let mut body = column![].spacing(7).width(Length::Fill);
+    let mut body = column![].width(Length::Fill);
     for (index, row) in rows.into_iter().enumerate() {
-        if index != 0 { body = body.push(container(text("")).height(1).width(Length::Fill).style(move |_| p.divider())); }
-        body = body.push(row);
+        if index != 0 {
+            body = body.push(container(container(text("")).height(1).width(Length::Fill).style(move |_| p.divider())).padding([0,12]).width(Length::Fill));
+        }
+        body = body.push(container(row).padding([8,12]).width(Length::Fill));
     }
-    container(body).padding(10).width(Length::Fill).style(move |_| p.surface_panel()).into()
+    container(body).width(Length::Fill).style(move |_| p.surface_panel()).into()
+}
+
+/// Persistent page feedback; unlike a transient toast, it remains in the
+/// document flow so long diagnostic text can wrap and scroll normally.
+pub fn feedback<'a>(title: &'a str, detail: &'a str, color: Color, p: Palette) -> Element<'a, Message> {
+    container(row![text("!").size(17).color(color).width(14),
+        column![text(title).size(m::BODY).color(color), text(detail).size(m::CAPTION).color(p.foreground)]
+            .spacing(4).width(Length::Fill)].spacing(8).align_y(Alignment::Start))
+        .padding(12).width(Length::Fill).style(move |_| p.surface_panel()).into()
 }
 
 /// A centred disclosure glyph, cached alongside theme-aware artwork.

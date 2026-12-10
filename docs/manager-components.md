@@ -81,3 +81,41 @@ activation index provides approved display names even before a query returns.
 macOS application bundle IDs remain searchable through keywords rather than
 being displayed as descriptions. Runtime/session optimization and adaptive
 window height are intentionally separate follow-up work.
+
+## Batch 27 — Manager visual refinement
+
+The existing Preferences / Extensions / System navigation remains in place.
+Manager tabs and sidebar rows use a Manager-only navigation style, with the
+selected text and surface derived from the palette. The sidebar can scroll
+independently when needed. Shared page and section headings, 8 × 12 logical
+pixel preference-row insets, and inset separators keep grouped controls
+consistent across Preferences, System, plugin settings, and the gallery.
+Disabled outlined/primary/destructive controls retain a neutral outline. The
+extension list distinguishes enabled, disabled and unavailable status with
+semantic colors and text, without changing its independent action hit targets.
+
+Persistent configuration and extension errors use a shared inline feedback
+surface. Confirmation panels have a bounded, scrollable content area; short
+reviews should remain compact. Onboarding and local package inspection use
+explicit primary actions, as does applying extension text edits. The existing
+confirmation and save handlers are unchanged. The Manager still uses the same
+native window size and minimum dimensions (900 × 660 and 720 × 520 logical
+pixels); no dependency, renderer, launcher, or keycap changes are introduced.
+
+### Native visual acceptance
+
+- Visit each Preferences and System page at both sizes in both built-in themes.
+  Verify the sidebar, grouped controls and headings remain readable, and that
+  content scrolls without hiding the top navigation or footer.
+- Inspect All, Installed, Updates, and an extension's details page. Check
+  enabled/disabled states, menu and update/install actions, and the fixed toolbar.
+- Open installation/permission and destructive confirmations; verify short
+  dialogs stay compact and long content scrolls to the action buttons. Check
+  outside-click, Escape, cancellation and keyboard interaction as before.
+- Replay setup; verify Continue, Back and Finish setup and disabled controls.
+- Inspect a long error or toast, and the Component Gallery (developer build).
+  Verify the existing notice lifetime and dismissal behavior.
+- Run a Performance Lab sample; the measurement indicator remains static.
+
+The style regression test checks selected and disabled control colors for both
+built-in palettes; native layout and pixel rendering still require smoke tests.

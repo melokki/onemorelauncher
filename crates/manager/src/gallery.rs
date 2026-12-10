@@ -66,7 +66,7 @@ fn msg(action: Interaction) -> Message { Message::Gallery(action) }
 fn button(label: &'static str, action: Interaction, enabled: bool, variant: Variant, p: Palette) -> Element<'static, Message> {
     controls::control(label,msg(action),enabled,variant,controls::COMPACT,p)
 }
-fn heading(label: &'static str,p: Palette) -> Element<'static,Message> { text(label).size(16).color(p.foreground).into() }
+fn heading(label: &'static str,p: Palette) -> Element<'static,Message> { components::section(label,p) }
 
 pub fn view(app: &App, p: Palette) -> Column<'_, Message> {
     let state = &app.gallery;

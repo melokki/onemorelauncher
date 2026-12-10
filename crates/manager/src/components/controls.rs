@@ -26,7 +26,13 @@ pub fn style(p: Palette, variant: Variant, status: button::Status) -> button::St
         background = Some(match variant { Variant::Primary => p.accent_bright, _ => p.surface }.into());
         if matches!(variant, Variant::Ghost) { color = p.foreground; }
     }
-    if disabled { background = None; color = p.muted; border = Color::TRANSPARENT; }
+    if disabled {
+        color = p.muted;
+        background = None;
+        // Preserve the silhouette of a disabled control without advertising
+        // it as an available primary or destructive action.
+        border = if matches!(variant, Variant::Ghost) { Color::TRANSPARENT } else { p.border };
+    }
     button::Style { background, text_color: color, border: Border { color: border, width: 1.0, radius: RADIUS.into() }, ..button::Style::default() }
 }
 
@@ -39,6 +45,17 @@ pub fn icon(label: &'static str, message: Message, enabled: bool, p: Palette) ->
     button(container(text(label).size(16)).center_x(Length::Fill).center_y(Length::Fill))
         .width(COMPACT).height(COMPACT).padding(0).style(move |_, status| style(p, Variant::Ghost, status))
         .on_press_maybe(enabled.then_some(message)).into()
+}
+
+/// Manager navigation is quieter than the launcher's keyboard selection.
+pub fn tab_style(p: Palette, selected: bool, status: button::Status) -> button::Style {
+    let mut style = style(p, Variant::Ghost, status);
+    if selected {
+        style.background = Some(p.selection.into());
+        style.text_color = p.selection_text;
+        style.border.color = p.border;
+    }
+    style
 }
 
 /// The parent item owns its hover background; the navigation hit target must not paint another one.
@@ -61,4 +78,27 @@ pub fn stepper(value: i64, decrement: Option<Message>, increment: Option<Message
     };
     container(row![step("−",decrement), text(value.to_string()).size(oml_design_system::metrics::BODY), step("+",increment)].spacing(6).align_y(iced::Alignment::Center))
         .padding(3).style(move |_| p.surface_panel()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_and_disabled_controls_use_semantic_colors() {
+        for theme in [oml_design_system::LauncherTheme::dark().unwrap(), oml_design_system::LauncherTheme::light().unwrap()] {
+            let p = theme.palette;
+            let selected = tab_style(p, true, button::Status::Active);
+            assert_eq!(selected.background, Some(p.selection.into()));
+            assert_eq!(selected.text_color, p.selection_text);
+            let normal = tab_style(p, false, button::Status::Active);
+            assert_eq!(normal.background, None);
+            for variant in [Variant::Primary, Variant::Secondary, Variant::Outline, Variant::Destructive] {
+                let disabled = style(p, variant, button::Status::Disabled);
+                assert_eq!(disabled.border.color, p.border);
+                assert_eq!(disabled.text_color, p.muted);
+                assert_eq!(disabled.background, None);
+            }
+        }
+    }
 }
