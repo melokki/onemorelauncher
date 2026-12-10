@@ -14,6 +14,25 @@ const MAGIC: u8 = 0xA1; // Protocol v1. Reject unknown versions.
 const ACCEPTED: u8 = 1;
 const REJECTED: u8 = 0;
 const UNKNOWN: u8 = 2;
+const ACTIVATE_PLUGIN: u8 = 15;
+const MAX_ACTIVATION: usize = 32 * 1024;
+
+/// Generic caller-provided context, not a permission grant.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginActivation {
+    pub plugin: String,
+    pub mode: Option<String>,
+    pub query: String,
+    pub cwd: Option<String>,
+    pub arguments: std::collections::BTreeMap<String, String>,
+}
+
+pub enum Incoming {
+    Command(Command),
+    Plugin(PluginActivation),
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply { Accepted, Rejected, Unknown }
@@ -129,6 +148,23 @@ impl Endpoint {
 
     /// Preserve explicit rejection separately from an ambiguous transport failure.
     pub fn send_reply(&self, command: Command) -> io::Result<Reply> {
+        self.send_bytes(&[MAGIC, command as u8])
+    }
+
+    pub fn activate_plugin(&self, activation: &PluginActivation) -> io::Result<()> {
+        if self.manager { return Err(io::Error::other("not a launcher endpoint")); }
+        let payload = serde_json::to_vec(activation).map_err(io::Error::other)?;
+        if payload.len() > MAX_ACTIVATION { return Err(io::Error::other("activation too large")); }
+        let mut bytes = vec![MAGIC, ACTIVATE_PLUGIN];
+        bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&payload);
+        match self.send_bytes(&bytes)? {
+            Reply::Accepted => Ok(()),
+            _ => Err(io::Error::other("plugin activation not acknowledged")),
+        }
+    }
+
+    fn send_bytes(&self, bytes: &[u8]) -> io::Result<Reply> {
         let started = Instant::now();
         let mut stream = loop {
             match UnixStream::connect(self.socket()) {
@@ -142,7 +178,7 @@ impl Endpoint {
         };
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        stream.write_all(&[MAGIC, command as u8])?;
+        stream.write_all(bytes)?;
         let mut response = [0];
         stream.read_exact(&mut response).map_err(|error| {
             io::Error::new(error.kind(), format!("daemon did not acknowledge command; outcome unknown: {error}"))
@@ -181,11 +217,18 @@ fn remove_socket(path: &Path) -> io::Result<()> {
 /// One blocking worker, no timers or polling while idle. Commands are bounded
 /// and allowlisted, not shell input. The callback must finish within the client timeout. Reload waits for application validation.
 pub fn serve(listener: UnixListener, mut dispatch: impl FnMut(Command) -> Reply) -> io::Result<()> {
+    serve_requests(listener, |request| match request {
+        Incoming::Command(command) => dispatch(command),
+        Incoming::Plugin(_) => Reply::Rejected,
+    })
+}
+
+pub fn serve_requests(listener: UnixListener, mut dispatch: impl FnMut(Incoming) -> Reply) -> io::Result<()> {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
                 // A disconnected or malformed client must not stop the daemon.
-                let _ = handle(stream, &mut dispatch);
+                let _ = handle_request(stream, &mut dispatch);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -193,13 +236,42 @@ pub fn serve(listener: UnixListener, mut dispatch: impl FnMut(Command) -> Reply)
     }
 }
 
-fn handle(mut stream: UnixStream, dispatch: &mut impl FnMut(Command) -> Reply) -> io::Result<()> {
+#[cfg(test)]
+fn handle(stream: UnixStream, dispatch: &mut impl FnMut(Command) -> Reply) -> io::Result<()> {
+    handle_request(stream, &mut |request| match request {
+        Incoming::Command(command) => dispatch(command),
+        Incoming::Plugin(_) => Reply::Rejected,
+    })
+}
+
+fn handle_request(mut stream: UnixStream, dispatch: &mut impl FnMut(Incoming) -> Reply) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut request = [0; 2];
     stream.read_exact(&mut request)?;
     let reply = if request[0] == MAGIC {
-        Command::from_wire(request[1]).map_or(Reply::Rejected, dispatch)
+        if request[1] == ACTIVATE_PLUGIN {
+            let mut size = [0; 4];
+            stream.read_exact(&mut size)?;
+            let size = u32::from_be_bytes(size) as usize;
+            if size > MAX_ACTIVATION || size == 0 { Reply::Rejected } else {
+                let mut payload = vec![0; size];
+                // Bound the entire read, not only individual socket operations.
+                let deadline = Instant::now() + TIMEOUT;
+                let mut offset = 0;
+                while offset < size {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut, "activation deadline")); }
+                    stream.set_read_timeout(Some(remaining))?;
+                    let count = stream.read(&mut payload[offset..])?;
+                    if count == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "activation truncated")); }
+                    offset += count;
+                }
+                serde_json::from_slice(&payload).map_or(Reply::Rejected, |activation| dispatch(Incoming::Plugin(activation)))
+            }
+        } else {
+            Command::from_wire(request[1]).map_or(Reply::Rejected, |command| dispatch(Incoming::Command(command)))
+        }
     } else { Reply::Rejected };
     stream.write_all(&[match reply { Reply::Accepted => ACCEPTED, Reply::Rejected => REJECTED, Reply::Unknown => UNKNOWN }])
 }
@@ -287,6 +359,40 @@ mod tests {
             client.read_exact(&mut response).unwrap();
             assert_eq!(response, [REJECTED]);
         }
+    }
+
+    #[test]
+    fn contextual_activation_round_trips() {
+        let temp = Temp::new();
+        let endpoint = Endpoint::new(temp.0.clone()).unwrap();
+        let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
+        let listener = primary.listener().unwrap();
+        let activation = PluginActivation {
+            plugin: "org.example.fixture".into(), mode: Some("workspaces".into()), query: "hello world".into(),
+            cwd: Some("/tmp/project".into()), arguments: [("pane".into(), "%12".into())].into(),
+        };
+        let expected = activation.clone();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_request(stream, &mut |request| {
+                let Incoming::Plugin(value) = request else { panic!("expected activation") };
+                assert_eq!(value, expected);
+                Reply::Accepted
+            }).unwrap();
+        });
+        endpoint.activate_plugin(&activation).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_activation_before_reading_payload() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&[MAGIC, ACTIVATE_PLUGIN]).unwrap();
+        client.write_all(&((MAX_ACTIVATION + 1) as u32).to_be_bytes()).unwrap();
+        handle_request(server, &mut |_| panic!("oversized request dispatched")).unwrap();
+        let mut reply = [1];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [REJECTED]);
     }
 
     #[test]

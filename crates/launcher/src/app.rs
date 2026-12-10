@@ -1,5 +1,7 @@
 use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
-use crate::view;
+use crate::{plugins::{self, PluginReply, PluginSearch}, view};
+use oml_platform::ipc::{Incoming, PluginActivation};
+use oml_plugin_sdk::protocol::Outcome;
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Id, operation};
@@ -18,6 +20,11 @@ const SCAN_TTL: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub enum Message {
     Command(Command),
+    PluginOpen(PluginActivation),
+    PluginResults(u64, Result<PluginReply, String>),
+    PluginInvokeRow(u64, String),
+    PluginInvoked(u64, Result<Outcome, String>),
+    PluginsStopped,
     InitializeDesktop,
     TrayAction(tray::Action),
     ManagerFinished(Result<(), String>),
@@ -50,6 +57,9 @@ enum WindowState {
 
 struct App {
     search: Search,
+    plugins: PluginSearch,
+    pending_activation: Option<PluginActivation>,
+    quitting: bool,
     paths: Paths,
     preferences: Preferences,
     history_store: HistoryStore,
@@ -122,7 +132,14 @@ impl App {
         let worker = listener.try_clone().and_then(|listener| {
             std::thread::Builder::new().name("oml-ipc".into()).spawn(move || {
                 let mut sender = ipc_sender;
-                if let Err(error) = oml_platform::ipc::serve(listener, |command| {
+                if let Err(error) = oml_platform::ipc::serve_requests(listener, |request| {
+                    let command = match request {
+                        Incoming::Command(command) => command,
+                        Incoming::Plugin(activation) => {
+                            if plugins::validate_activation(&activation).is_err() { return Reply::Rejected; }
+                            return Reply::from(sender.try_send(Message::PluginOpen(activation)).is_ok());
+                        }
+                    };
                     if matches!(command, Command::ShowSettings | Command::ShowMarketplace) {
                         return Reply::Rejected;
                     }
@@ -178,6 +195,9 @@ impl App {
         search.set_personalized_ranking(preferences.search.personalized_ranking);
         let mut app = Self {
             search,
+            plugins: PluginSearch::default(),
+            pending_activation: None,
+            quitting: false,
             paths,
             preferences,
             history_store,
@@ -217,6 +237,7 @@ impl App {
     fn reconcile(&mut self) -> Task<Message> {
         match (self.window, self.wants_window) {
             (WindowState::Hidden, true) => {
+                self.plugins.clear();
                 self.search.reset();
                 self.scroll_pixels = 0.0;
                 self.notice = None;
@@ -236,6 +257,8 @@ impl App {
                 Task::batch([task.map(Message::Opened), refresh])
             }
             (WindowState::Visible(id), false) => {
+                self.plugins.clear();
+                self.pending_activation = None;
                 self.window = WindowState::Closing(id);
                 window::close(id)
             }
@@ -249,6 +272,8 @@ impl App {
 
     fn dismiss(&mut self) -> Task<Message> {
         self.wants_window = false;
+        self.plugins.clear();
+        self.pending_activation = None;
         self.reconcile()
     }
 
@@ -262,6 +287,7 @@ impl App {
     }
 
     fn activate(&mut self) -> Task<Message> {
+        if self.plugins.active.is_some() { return self.plugins.invoke(None); }
         let Some(entry) = self.search.selected() else { return Task::none() };
         self.launch_path(entry.path.clone())
     }
@@ -277,12 +303,15 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.quitting {
+            return if matches!(message, Message::PluginsStopped) { iced::exit() } else { Task::none() };
+        }
         let task = self.update_inner(message);
         Task::batch([task, self.load_visible_icons()])
     }
 
     fn load_visible_icons(&mut self) -> Task<Message> {
-        if !matches!(self.window, WindowState::Visible(_)) || !self.wants_window || self.icons_pending {
+        if !matches!(self.window, WindowState::Visible(_)) || !self.wants_window || self.icons_pending || self.plugins.active.is_some() {
             return Task::none();
         }
         // Selected result first, then the current visible rows. Re-evaluate the
@@ -471,11 +500,11 @@ impl App {
                 self.reset_history();
                 Task::none()
             }
-            Message::Command(Command::Quit) => iced::exit(),
+            Message::Command(Command::Quit) => self.quit(),
             Message::Command(Command::Start | Command::Status) => Task::none(),
             Message::IpcFailed(error) => {
                 eprintln!("Desktop activation unavailable: {error}");
-                iced::exit()
+                self.quit()
             }
             Message::Command(command @ (Command::Dark | Command::Light)) => {
                 let theme = if command == Command::Dark { LauncherTheme::dark() } else { LauncherTheme::light() };
@@ -491,7 +520,8 @@ impl App {
                     println!("[metrics] window open task completed in {:.2} ms (not first paint)", started.elapsed().as_secs_f64() * 1000.0);
                 }
                 if self.wants_window {
-                    Task::batch([window::gain_focus(id), operation::focus(Id::new(SEARCH_ID))])
+                    let activation = self.pending_activation.take().map_or_else(Task::none, |value| self.open_plugin(value));
+                    Task::batch([window::gain_focus(id), operation::focus(Id::new(SEARCH_ID)), activation])
                 } else {
                     self.reconcile()
                 }
@@ -525,6 +555,8 @@ impl App {
                     _ => return Task::none(),
                 }
                 self.has_focus = false;
+                self.plugins.clear();
+                if !self.wants_window { self.pending_activation = None; }
                 self.reconcile()
             }
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
@@ -532,18 +564,67 @@ impl App {
                 let start = self.metrics.then(Instant::now);
                 self.notice = None;
                 self.scroll_pixels = 0.0;
+                let mut activation = plugins::parse_query(&query);
+                if let Some(value) = &mut activation
+                    && let Some(previous) = &self.plugins.active
+                    && previous.plugin == value.plugin
+                {
+                    value.mode.clone_from(&previous.mode);
+                    value.cwd.clone_from(&previous.cwd);
+                    value.arguments.clone_from(&previous.arguments);
+                }
                 self.search.set_query(query);
                 if let Some(start) = start {
                     println!("[metrics] application filter: {:.3} ms · {} results", start.elapsed().as_secs_f64() * 1000.0, self.search.result_count());
                 }
-                Task::none()
+                if let Some(value) = activation { self.plugins.set(value, &self.paths) }
+                else { self.plugins.clear(); Task::none() }
+            }
+            Message::PluginOpen(value) => {
+                self.wants_window = true;
+                if let WindowState::Visible(id) = self.window {
+                    let task = self.open_plugin(value);
+                    Task::batch([task, window::gain_focus(id), operation::focus(Id::new(SEARCH_ID))])
+                } else {
+                    self.pending_activation = Some(value);
+                    self.reconcile()
+                }
+            }
+            Message::PluginResults(generation, result) => self.plugins.results(generation, result, &self.paths),
+            Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) => self.plugins.invoke(Some((generation, id))),
+            Message::PluginInvoked(generation, result) => {
+                let (current, task) = self.plugins.action_finished(generation, &self.paths);
+                if !current || !matches!(self.window, WindowState::Visible(_)) { return task; }
+                let effect = match result {
+                    Ok(Outcome::CopyText(text)) => {
+                        self.plugins.notice = Some("Copy requested. Edit the query to search again.".into());
+                        iced::clipboard::write(text)
+                    }
+                    Ok(Outcome::Done) => { self.plugins.notice = Some("Action completed. Edit the query to search again.".into()); Task::none() }
+                    Ok(Outcome::ReplaceQuery(query)) => {
+                        if let Some(mut value) = self.plugins.active.clone() {
+                            value.query = query;
+                            self.open_plugin(value)
+                        } else { Task::none() }
+                    }
+                    Ok(Outcome::Navigate { mode, query }) => {
+                        if let Some(mut value) = self.plugins.active.clone() {
+                            value.mode = Some(mode);
+                            value.query = query;
+                            self.open_plugin(value)
+                        } else { Task::none() }
+                    }
+                    Ok(Outcome::OpenUrl(_)) => { self.plugins.notice = Some("URL actions arrive in the next batch.".into()); Task::none() }
+                    Err(error) => { self.plugins.notice = Some(error); Task::none() }
+                };
+                Task::batch([task, effect])
             }
             Message::MoveUp(id) if self.is_visible(id) => {
-                self.search.move_up();
+                if self.plugins.active.is_some() { self.plugins.move_selection(-1); } else { self.search.move_up(); }
                 Task::none()
             }
             Message::MoveDown(id) if self.is_visible(id) => {
-                self.search.move_down();
+                if self.plugins.active.is_some() { self.plugins.move_selection(1); } else { self.search.move_down(); }
                 Task::none()
             }
             Message::Scroll(id, delta) if self.is_visible(id) => {
@@ -559,11 +640,11 @@ impl App {
                         rows
                     }
                 };
-                self.search.scroll_rows(rows);
+                if self.plugins.active.is_some() { self.plugins.move_selection(rows); } else { self.search.scroll_rows(rows); }
                 Task::none()
             }
             Message::Activate(id) if self.is_visible(id) => self.activate(),
-            Message::ActivateRow(path) if matches!(self.window, WindowState::Visible(_)) => {
+            Message::ActivateRow(path) if matches!(self.window, WindowState::Visible(_)) && self.plugins.active.is_none() => {
                 // A refresh may reorder results between rendering and receiving the click.
                 // Activate only the exact path associated with that row.
                 if let Some(index) = (0..self.search.result_count()).find(|&i| self.search.result(i).is_some_and(|app| app.path == path)) {
@@ -577,7 +658,25 @@ impl App {
         }
     }
 
+    fn quit(&mut self) -> Task<Message> {
+        self.quitting = true;
+        let workers = self.plugins.stop();
+        if workers.is_empty() { return iced::exit(); }
+        background("oml-plugin-stop", move || {
+            for worker in workers { let _ = worker.join(); }
+            Ok(())
+        }, |_| Message::PluginsStopped)
+    }
+
+    fn open_plugin(&mut self, value: PluginActivation) -> Task<Message> {
+        self.search.set_query(plugins::display_query(&value));
+        self.plugins.set(value, &self.paths)
+    }
+
     fn view(&self, _: window::Id) -> Element<'_, Message> {
+        if self.plugins.active.is_some() {
+            return view::plugin_search(self.search.query(), &self.plugins, &self.theme);
+        }
         view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref())
     }
 

@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 oml-core.workspace = true
+oml-plugin-sdk.workspace = true
+oml-plugin-runtime.workspace = true
 oml-config.workspace = true
 oml-design-system.workspace = true
 oml-platform.workspace = true

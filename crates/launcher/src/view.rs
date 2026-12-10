@@ -104,3 +104,40 @@ fn shorten(value: &str, limit: usize) -> String {
     let prefix: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() { format!("{prefix}…") } else { prefix }
 }
+
+pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme) -> Element<'a, Message> {
+    let p = theme.palette;
+    let field = text_input("@plugin-id query", query).id(Id::new(SEARCH_ID))
+        .on_input(Message::QueryChanged).size(22).padding([12, 14]).width(Length::Fill)
+        .style(move |_, status| p.input(status));
+    let heading = state.active.as_ref().map_or_else(|| "Plugin".to_owned(), |value| {
+        let mut heading = value.plugin.clone();
+        if let Some(mode) = &value.mode { heading.push_str(&format!(" · {mode}")); }
+        if let Some(cwd) = &value.cwd { heading.push_str(&format!(" · {}", shorten(cwd, 55))); }
+        heading
+    });
+    let mut results = Column::new().spacing(3).width(Length::Fill);
+    if state.busy {
+        results = results.push(text("Waiting for plugin…").size(14).color(p.muted));
+    } else if let Some(reply) = &state.reply {
+        if reply.items.is_empty() { results = results.push(text("No matching results").size(14).color(p.muted)); }
+        for (index, item) in reply.items.iter().enumerate() {
+            let selected = state.selected == index;
+            let mut labels = column![text(shorten(&item.title, 64)).size(16).color(if selected { p.selection_text } else { p.foreground })].width(Length::Fill);
+            if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 70)).size(11).color(p.muted)); }
+            let action = item.actions.first().map_or("", |action| action.label.as_str());
+            let content = row![labels, text(shorten(action, 24)).size(12).color(p.accent_bright)].spacing(8).align_y(Alignment::Center);
+            results = results.push(button(content).width(Length::Fill).height(46).padding([4, 9])
+                .style(move |_, status| p.result(selected, status))
+                .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
+        }
+    } else if let Some(notice) = &state.notice {
+        results = results.push(text(shorten(notice, 240)).size(14).color(p.foreground));
+    }
+    let footer = row![text("Plugin search").size(12).color(p.accent_bright).width(Length::Fill),
+        text("↑ ↓ Navigate · ↵ Action · Esc Dismiss").size(12).color(p.muted)].align_y(Alignment::Center);
+    let layout = column![field, text(heading).size(12).color(p.secondary), results.height(Length::Fill),
+        container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer]
+        .spacing(9).width(Length::Fill).height(Length::Fill).padding(14);
+    container(layout).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
+}

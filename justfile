@@ -87,3 +87,11 @@ test-sdk:
 # Native process/protocol tests; fixture is never installed.
 test-runtime:
     cargo test -p oml-plugin-runtime --features test-peer
+
+# Explicit launcher search tests (does not install plugins).
+test-plugin-search:
+    cargo test -p one-more-launcher plugins::tests
+
+# Developer-only native peer for manual UI smoke tests.
+build-plugin-fixture:
+    cargo build -p oml-plugin-runtime --features test-peer --bin oml-runtime-test-peer

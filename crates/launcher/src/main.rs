@@ -1,6 +1,7 @@
 mod app;
 mod history;
 mod icons;
+mod plugins;
 mod theme;
 mod view;
 
@@ -9,7 +10,7 @@ use oml_platform::{Command, ipc::{Endpoint, Instance}};
 use std::path::PathBuf;
 use theme::LauncherTheme;
 
-const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history|reload-config|settings|marketplace] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n  reload-config  Validate and apply saved live preferences\n  settings / marketplace  Open the companion Manager when installed\n  migrate-theme PATH  Convert a legacy TOML theme to a new RON file\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default from config.ron (ctrl+shift+space)\n  --no-hotkey        Disable native macOS shortcut\n";
+const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history|reload-config|settings|marketplace] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  open --plugin ID [--mode MODE] [--query TEXT] [--cwd PATH] [--arg KEY=VALUE]\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n  reload-config  Validate and apply saved live preferences\n  settings / marketplace  Open the companion Manager when installed\n  migrate-theme PATH  Convert a legacy TOML theme to a new RON file\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default from config.ron (ctrl+shift+space)\n  --no-hotkey        Disable native macOS shortcut\n";
 
 #[derive(Debug)]
 struct Options {
@@ -35,7 +36,11 @@ impl Default for Options {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1).peekable();
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    if raw.first().is_some_and(|arg| arg == "open") && raw.get(1).is_some_and(|arg| arg == "--plugin") {
+        return contextual_open(&raw[2..]);
+    }
+    let mut args = raw.into_iter().peekable();
     if let Some(page) = args.peek().and_then(|arg| arg.to_str()).and_then(oml_platform::manager::Page::parse) {
         let _ = args.next();
         if args.next().is_some() { return Err("Manager commands accept no additional arguments".into()); }
@@ -129,4 +134,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
     }
+}
+
+fn contextual_open(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    use oml_platform::ipc::PluginActivation;
+    use std::{os::unix::process::CommandExt, process::Stdio};
+    let mut args = args.iter();
+    let plugin = args.next().and_then(|arg| arg.to_str()).ok_or("--plugin requires a UTF-8 plugin ID")?;
+    let mut activation = PluginActivation { plugin: plugin.into(), mode: None, query: String::new(), cwd: None, arguments: Default::default() };
+    let mut has_query = false;
+    while let Some(flag) = args.next() {
+        let value = args.next().and_then(|arg| arg.to_str()).ok_or("context option requires a UTF-8 value")?;
+        match flag.to_str() {
+            Some("--mode") if activation.mode.is_none() => activation.mode = Some(value.into()),
+            Some("--cwd") if activation.cwd.is_none() => activation.cwd = Some(value.into()),
+            Some("--query") if !has_query => { activation.query = value.into(); has_query = true; }
+            Some("--arg") => {
+                let (key, value) = value.split_once('=').ok_or("--arg requires KEY=VALUE")?;
+                if activation.arguments.insert(key.into(), value.into()).is_some() { return Err("duplicate argument key".into()); }
+            }
+            _ => return Err("unknown or duplicate context option".into()),
+        }
+    }
+    plugins::validate_activation(&activation)?;
+    let endpoint = Endpoint::for_user()?;
+    if matches!(endpoint.acquire(false)?, Instance::Absent) {
+        // The short-lived CLI exits after acknowledgement; the OS adopts the child.
+        let _child = std::process::Command::new(std::env::current_exe()?).arg("start").process_group(0)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    }
+    endpoint.activate_plugin(&activation)?;
+    Ok(())
 }

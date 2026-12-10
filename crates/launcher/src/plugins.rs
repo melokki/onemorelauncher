@@ -1,0 +1,280 @@
+//! Explicit plugin search. Only one request is outstanding; superseded work is
+//! cancelled, and the newest pending query replaces all intermediate queries.
+use crate::app::Message;
+use iced::{Task, futures::channel::oneshot};
+use oml_config::{Paths, read_private};
+use oml_platform::ipc::PluginActivation;
+use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
+use oml_plugin_sdk::{
+    manifest::{Activation, Capability, valid_id},
+    protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult},
+};
+use serde::Deserialize;
+use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
+
+const LIMIT: u16 = 6;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approvals {
+    version: u32,
+    plugins: Vec<Grant>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    id: String,
+    version: String,
+    capabilities: Vec<Capability>,
+}
+
+fn approval(paths: &Paths, package: &Package) -> Result<Approval, String> {
+    let content = read_private(&paths.config.join("plugin-approvals.ron"))
+        .map_err(|error| format!("Plugin approval unavailable: {error}"))?;
+    if content.len() > 64 * 1024 { return Err("Plugin approval file too large".into()); }
+    let approvals: Approvals = oml_config::decode(&content).map_err(|error| error.to_string())?;
+    if approvals.version != 1 || approvals.plugins.len() > 256 { return Err("Unsupported plugin approval file".into()); }
+    let mut matching = approvals.plugins.into_iter().filter(|grant| grant.id == package.manifest().id);
+    let grant = matching.next().ok_or("Plugin is not enabled")?;
+    if matching.next().is_some() || grant.version != package.manifest().version {
+        return Err("Plugin approval is ambiguous or for another version".into());
+    }
+    Ok(Approval { enabled: true, capabilities: grant.capabilities })
+}
+
+pub fn validate_activation(value: &PluginActivation) -> Result<(), String> {
+    if !valid_id(&value.plugin) { return Err("Invalid plugin ID".into()); }
+    if value.cwd.as_ref().is_some_and(|cwd| !Path::new(cwd).is_absolute()) {
+        return Err("Context directory must be absolute".into());
+    }
+    Request { id: 1, message: RequestMessage::Query(to_query(value)) }
+        .validate().map_err(str::to_owned)
+}
+
+fn to_query(value: &PluginActivation) -> Query {
+    let context = (value.cwd.is_some() || !value.arguments.is_empty()).then(|| InvocationContext {
+        cwd: value.cwd.clone(), arguments: value.arguments.clone(),
+    });
+    Query { text: value.query.clone(), mode: value.mode.clone(), limit: LIMIT, context }
+}
+
+pub fn parse_query(text: &str) -> Option<PluginActivation> {
+    let text = text.strip_prefix('@')?;
+    // Require a separator: don't launch anything while the user is typing an ID.
+    let (plugin, query) = text.split_once(' ')?;
+    if !valid_id(plugin) { return None; }
+    Some(PluginActivation { plugin: plugin.into(), mode: None, query: query.into(), cwd: None, arguments: Default::default() })
+}
+
+pub fn display_query(value: &PluginActivation) -> String {
+    format!("@{} {}", value.plugin, value.query)
+}
+
+struct ActionRequest {
+    invocation: Invocation,
+    reply: oneshot::Sender<Result<Outcome, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginReply {
+    pub items: Vec<SearchResult>,
+    query_id: u64,
+    actions: mpsc::SyncSender<ActionRequest>,
+}
+
+fn query_task(paths: Paths, value: PluginActivation, generation: u64, cancel: Cancellation) -> (Task<Message>, Option<JoinHandle<()>>) {
+    let (send, receive) = oneshot::channel();
+    let worker = std::thread::Builder::new().name("oml-plugin-query".into()).spawn(move || {
+        let result: Result<_, String> = (|| {
+            validate_activation(&value)?;
+            let package = Package::load(&paths.config.join("plugins"), &value.plugin).map_err(|error| error.to_string())?;
+            let approval = approval(&paths, &package)?;
+            if !package.manifest().activation.contains(&Activation::Explicit) { return Err("Plugin does not allow explicit activation".into()); }
+            if to_query(&value).context.is_some() && !approval.capabilities.contains(&Capability::InvocationContext) {
+                return Err("Plugin has no invocation context grant".into());
+            }
+            let mut session = Session::start(&package, approval.clone(), TIMEOUT, &cancel).map_err(|error| error.to_string())?;
+            let batch = session.query(to_query(&value), &cancel).map_err(|error| error.to_string())?;
+            Ok((session, batch, package.manifest().clone(), approval))
+        })();
+        match result {
+            Ok((mut session, batch, manifest, original_approval)) => {
+                let (actions, inbox) = mpsc::sync_channel::<ActionRequest>(1);
+                let reply = PluginReply { items: batch.items, query_id: batch.query_id, actions };
+                if send.send(Ok(reply)).is_ok() && let Ok(action) = inbox.recv() {
+                    // Re-read the current grant before invoking. Revocation or package
+                    // version changes invalidate the lease, even without reopening.
+                    let result = Package::load(&paths.config.join("plugins"), &value.plugin)
+                        .map_err(|error| error.to_string())
+                        .and_then(|package| {
+                            if package.manifest() != &manifest { return Err("Plugin manifest changed; query again".into()); }
+                            let current = approval(&paths, &package)?;
+                            if current.capabilities != original_approval.capabilities { return Err("Plugin grants changed; query again".into()); }
+                            Ok(())
+                        })
+                        .and_then(|()| session.invoke(action.invocation, &cancel).map_err(|error| error.to_string()));
+                    let _ = action.reply.send(result);
+                }
+                // The worker owns and reaps the child, never the UI thread.
+            }
+            Err(error) => { let _ = send.send(Err(error)); }
+        }
+    });
+    match worker {
+        Ok(worker) => {
+            (Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin worker stopped".into())) }, move |result| Message::PluginResults(generation, result)), Some(worker))
+        }
+        Err(error) => (Task::done(Message::PluginResults(generation, Err(error.to_string()))), None),
+    }
+}
+
+#[derive(Default)]
+pub struct PluginSearch {
+    pub active: Option<PluginActivation>,
+    pub selected: usize,
+    pub reply: Option<PluginReply>,
+    pub notice: Option<String>,
+    pub busy: bool,
+    generation: u64,
+    pending: bool,
+    cancel: Cancellation,
+    workers: Vec<JoinHandle<()>>,
+}
+impl PluginSearch {
+    pub fn clear(&mut self) {
+        self.cancel.cancel();
+        self.generation = self.generation.wrapping_add(1);
+        self.active = None;
+        self.reply = None;
+        self.pending = false;
+        self.notice = None;
+        self.selected = 0;
+    }
+    pub fn set(&mut self, value: PluginActivation, paths: &Paths) -> Task<Message> {
+        self.clear();
+        self.active = Some(value);
+        self.pending = true;
+        self.pump(paths)
+    }
+    fn pump(&mut self, paths: &Paths) -> Task<Message> {
+        if self.busy || !self.pending { return Task::none(); }
+        let Some(value) = self.active.clone() else { return Task::none(); };
+        self.pending = false;
+        self.workers.retain(|worker| !worker.is_finished());
+        // At most one querying/acting worker and one worker reaping an old
+        // session. Never grow the worker count on rapid input.
+        if self.workers.len() >= 2 {
+            self.notice = Some("Previous plugin is still stopping. Edit the query to retry.".into());
+            return Task::none();
+        }
+        self.busy = true;
+        self.cancel = Cancellation::default();
+        let (task, worker) = query_task(paths.clone(), value, self.generation, self.cancel.clone());
+        self.workers.extend(worker);
+        task
+    }
+    pub fn results(&mut self, generation: u64, result: Result<PluginReply, String>, paths: &Paths) -> Task<Message> {
+        self.busy = false;
+        if generation == self.generation && self.active.is_some() {
+            match result {
+                Ok(reply) => self.reply = Some(reply),
+                Err(error) => self.notice = Some(error),
+            }
+        }
+        self.pump(paths)
+    }
+    pub fn move_selection(&mut self, delta: i32) {
+        let count = self.reply.as_ref().map_or(0, |reply| reply.items.len());
+        if count > 0 {
+            self.selected = self.selected.saturating_add_signed(delta as isize).min(count - 1);
+        }
+    }
+    pub fn invoke(&mut self, row: Option<(u64, String)>) -> Task<Message> {
+        if self.busy { return Task::none(); }
+        let Some(reply) = &self.reply else { return Task::none(); };
+        let item = match row {
+            Some((generation, id)) if generation == self.generation => reply.items.iter().find(|item| item.id == id),
+            Some(_) => None,
+            None => reply.items.get(self.selected),
+        };
+        let Some(item) = item else { return Task::none(); };
+        let Some(action) = item.actions.first() else { return Task::none(); };
+        let (send, receive) = oneshot::channel();
+        let invocation = Invocation { query_id: reply.query_id, result_id: item.id.clone(), action_id: action.id.clone() };
+        let generation = self.generation;
+        self.busy = true;
+        let sent = reply.actions.try_send(ActionRequest { invocation, reply: send });
+        self.reply = None;
+        if sent.is_err() { return Task::done(Message::PluginInvoked(generation, Err("Plugin session ended".into()))); }
+        Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin action worker stopped".into())) }, move |result| Message::PluginInvoked(generation, result))
+    }
+    pub fn action_finished(&mut self, generation: u64, paths: &Paths) -> (bool, Task<Message>) {
+        self.busy = false;
+        (generation == self.generation && self.active.is_some(), self.pump(paths))
+    }
+    pub fn generation(&self) -> u64 { self.generation }
+    pub fn stop(&mut self) -> Vec<JoinHandle<()>> {
+        self.clear();
+        std::mem::take(&mut self.workers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_only_and_no_context_by_default() {
+        assert!(parse_query("Firefox").is_none());
+        assert!(parse_query("@org.example").is_none());
+        assert!(parse_query("@../bad text").is_none());
+        let activation = parse_query("@org.example hello world").unwrap();
+        assert_eq!(activation.query, "hello world");
+        assert!(to_query(&activation).context.is_none());
+        assert_eq!(display_query(&activation), "@org.example hello world");
+    }
+    #[test]
+    fn rejects_invalid_context_and_mode() {
+        let mut activation = parse_query("@org.example ").unwrap();
+        activation.cwd = Some("relative".into());
+        assert!(validate_activation(&activation).is_err());
+        activation.cwd = Some("/tmp".into());
+        activation.mode = Some("bad mode".into());
+        assert!(validate_activation(&activation).is_err());
+        activation.mode = Some("workspaces".into());
+        assert!(validate_activation(&activation).is_ok());
+    }
+    #[test]
+    fn missing_approval_and_version_mismatch_do_not_authorize() {
+        use std::{fs, os::unix::fs::PermissionsExt, time::{SystemTime, UNIX_EPOCH}};
+        let root = std::env::temp_dir().join(format!("oml-approval-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let paths = Paths { config: root.join("config"), state: root.join("state") };
+        oml_config::private_directory(&paths.config).unwrap();
+        let package_dir = paths.config.join("plugins/org.example.fixture");
+        fs::create_dir_all(&package_dir).unwrap();
+        fs::write(package_dir.join("peer"), "not executed").unwrap();
+        fs::set_permissions(package_dir.join("peer"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(package_dir.join("plugin.ron"), r#"(id: "org.example.fixture", name: "Fixture", version: "0.1.0", publisher: "Tests", description: "Not executed", protocol: 1, executable: "peer", lifecycle: OnDemand, capabilities: [ClipboardWrite], activation: [Explicit])"#).unwrap();
+        let package = Package::load(&paths.config.join("plugins"), "org.example.fixture").unwrap();
+        assert!(approval(&paths, &package).is_err());
+        let file = paths.config.join("plugin-approvals.ron");
+        oml_config::write_atomic(&file, r#"(version: 1, plugins: [(id: "org.example.fixture", version: "0.0.1", capabilities: [])])"#).unwrap();
+        assert!(approval(&paths, &package).is_err());
+        oml_config::write_atomic(&file, r#"(version: 1, plugins: [(id: "org.example.fixture", version: "0.1.0", capabilities: [ClipboardWrite])])"#).unwrap();
+        let grant = approval(&paths, &package).unwrap();
+        assert!(grant.enabled);
+        assert_eq!(grant.capabilities, vec![Capability::ClipboardWrite]);
+    }
+    #[test]
+    fn stale_actions_and_clearing_invalidate_generation() {
+        let mut state = PluginSearch::default();
+        let before = state.generation();
+        state.clear();
+        assert_ne!(before, state.generation());
+        assert!(state.cancel.is_cancelled());
+        assert!(state.active.is_none());
+    }
+}

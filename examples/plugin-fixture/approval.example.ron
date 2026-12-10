@@ -1,0 +1,10 @@
+(
+    version: 1,
+    plugins: [
+        (
+            id: "org.example.fixture",
+            version: "0.1.0",
+            capabilities: [ClipboardWrite, InvocationContext],
+        ),
+    ],
+)

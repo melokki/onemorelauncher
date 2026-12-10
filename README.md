@@ -345,3 +345,11 @@ To remove a local installation: first disable Launch at login in Manager, close 
 ### Batch 12 — Native plugin runtime
 
 The GUI-independent `oml-plugin-runtime` crate adds explicit local package discovery, process handshakes, bounded protocol exchanges, cancellation, stale-action rejection and host-effect authorization. It is not linked into either desktop executable until search integration, so normal daily launcher behaviour is unchanged. See [runtime design and tests](docs/plugin-runtime.md). Run `just test-runtime` for native process tests. Background plugins, installation and the graphical plugin search remain future work.
+
+### Batch 13: explicit plugin search
+
+The launcher supports `@plugin-id query` and `open --plugin ID` with optional
+mode, query and context arguments. Plugins require a manually approved local
+package; normal app search remains independent. See [plugin search and the
+optional developer fixture](docs/plugin-search.md). No plugin is installed or
+enabled automatically.
