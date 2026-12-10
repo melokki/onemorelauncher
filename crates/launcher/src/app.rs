@@ -711,8 +711,11 @@ impl App {
                 Task::none()
             }
             Message::ReloadConfig(ack) => {
-                let _ = ack.send(self.reload_preferences());
-                Task::none()
+                let reloaded = self.reload_preferences();
+                let _ = ack.send(reloaded);
+                // Manager can change a plugin's approvals or settings while
+                // a command owns a live process. Do not retain that snapshot.
+                if reloaded && self.command_view.is_some() { self.dismiss() } else { Task::none() }
             }
             Message::Command(Command::Open) => {
                 self.wants_window = true;
@@ -930,7 +933,7 @@ impl App {
             },
             Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.plugins.invoke(Some((generation, id))),
             Message::PluginInvoked(generation, result) => {
-                let (current, task) = self.plugins.action_finished(generation, &self.paths);
+                let (current, task) = self.plugins.action_finished(generation, result.is_ok(), &self.paths);
                 if !current || !matches!(self.window, WindowState::Visible(_)) { return task; }
                 let effect = match result {
                     Ok(Outcome::CopyText(text)) => {

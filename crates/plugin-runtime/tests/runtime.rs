@@ -206,3 +206,24 @@ fn agenda_preview_is_bounded_grouped_and_filterable() {
     assert_eq!(bounded.items.len(), 2);
     assert_eq!(bounded.presentation.unwrap().groups[0].result_ids.len(), 2);
 }
+
+#[test]
+fn session_process_survives_empty_results_and_successful_actions() {
+    let fixture = Fixture::new("normal", "Session", "ClipboardWrite");
+    let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);
+    let cancel = Cancellation::default();
+    let pid = session.pid().unwrap();
+    let request = |text| Query { mode: Some("schedule".into()), ..query(text) };
+    let first = session.query(request(""), &cancel).unwrap();
+    assert_eq!(first.items[0].subtitle.as_deref(), Some(format!("Process {pid} · query 1").as_str()));
+    let empty = session.query(Query { mode: Some("agenda-preview".into()), ..query("no matching event") }, &cancel).unwrap();
+    assert!(empty.items.is_empty());
+    assert!(session.invoke(invocation(first.query_id), &cancel).is_err());
+    let third = session.query(request("filtered"), &cancel).unwrap();
+    assert_eq!(third.items[0].subtitle.as_deref(), Some(format!("Process {pid} · query 3").as_str()));
+    assert_eq!(session.invoke(invocation(third.query_id), &cancel).unwrap(), Outcome::CopyText("fixture answer".into()));
+    let fourth = session.query(request(""), &cancel).unwrap();
+    assert_eq!(fourth.items[0].subtitle.as_deref(), Some(format!("Process {pid} · query 4").as_str()));
+    assert_eq!(session.pid(), Some(pid));
+    session.shutdown().unwrap();
+}

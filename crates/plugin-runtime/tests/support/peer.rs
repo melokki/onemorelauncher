@@ -12,6 +12,7 @@ fn main() -> io::Result<()> {
     let id = directory.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
+    let mut query_count = 0_u64;
     while let Some(request) = read_frame::<Request>(&mut input)? {
         let message = match request.message {
             RequestMessage::Hello { .. } => ResponseMessage::Ready {
@@ -19,6 +20,7 @@ fn main() -> io::Result<()> {
                 plugin_id: if id.ends_with("wrong") { "org.example.other" } else { id }.into(),
             },
             RequestMessage::Query(query) => {
+                query_count += 1;
                 if id.ends_with("crash") { std::process::exit(2); }
                 if id.ends_with("timeout") { std::thread::sleep(Duration::from_secs(10)); }
                 if id.ends_with("trickle") {
@@ -35,7 +37,9 @@ fn main() -> io::Result<()> {
                 }
                 if id.ends_with("malformed") { output.write_all(b"not-json\n")?; output.flush()?; continue; }
                 let items = vec![SearchResult {
-                    id: "answer".into(), title: if query.text.is_empty() && query.mode.as_deref() == Some("schedule") { "Fixture schedule".into() } else { query.text.clone() }, subtitle: query.settings.get("precision").map(|value| format!("{value:?}")), preview: None,
+                    id: "answer".into(), title: if query.text.is_empty() && query.mode.as_deref() == Some("schedule") { "Fixture schedule".into() } else { query.text.clone() }, subtitle: if query.mode.as_deref() == Some("schedule") {
+                        Some(format!("Process {} · query {}", std::process::id(), query_count))
+                    } else { query.settings.get("precision").map(|value| format!("{value:?}")) }, preview: None,
                     actions: vec![Action { id: "copy".into(), label: "Copy".into() }, Action { id: "done".into(), label: "Finish without copying".into() }],
                 }];
                 match query.mode.as_deref() {

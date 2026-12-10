@@ -1,12 +1,12 @@
 (
     id: "org.example.fixture",
     name: "Development fixture",
-    version: "0.1.1",
+    version: "0.1.2",
     publisher: "One More Launcher development",
     description: "Echoes query text and returns a fixed clipboard action. Not a real plugin.",
     protocol: 1,
     executable: "peer",
-    lifecycle: OnDemand,
+    lifecycle: Session,
     capabilities: [ClipboardWrite, InvocationContext],
     activation: [Explicit],
     commands: [

@@ -96,18 +96,31 @@ exercise the associated code separately.
 
 ## Scheduling and limitations
 
-Only the newest queued query is retained. An in-flight query or action is
-cancelled on a replacement or dismissal. Results and row clicks carry a host
+Only the newest queued query is retained. Ordinary replacement queries cancel
+in-flight work; dismissal or a different command/activation also cancels it.
+While the initial explicit command request runs, subsequent edits coalesce;
+if it opts into Session, the connection is reused after that request completes.
+Results and row clicks carry a host
 query generation; stale responses cannot invoke host effects. The worker owns
 its direct child process and reaps it; the GUI never waits on the child's I/O.
 At most two worker threads can be live (one active and one cleaning up); when
 cleanup cannot keep up, the UI asks the user to retry. Idle app search starts no
 plugin worker. Normal quit cancels and joins plugin workers asynchronously.
 
-Each explicit query starts a fresh session. A successful result keeps the session
-alive until its first action, another query or dismissal. `Done`, `CopyText`,
-`ReplaceQuery`, same-plugin `Navigate` and authorized HTTP(S) URL outcomes are supported.
-Numeric quick selection, persistent sessions and background plugins are deferred. Descendant
+Ordinary search and OnDemand plugins start fresh processes per query. A successful
+result keeps the process alive until its first action, another query or dismissal.
+Dedicated explicit commands with `lifecycle: Session` reuse the same process
+across query edits, empty results and successful actions. The reuse scope is the
+same plugin, command, mode and invocation context; changing scope starts a new
+process. Each reused query/action rechecks the installed manifest, grants and
+resolved settings. An error stops the connection; the next edit or reopening
+starts fresh. A successful explicit configuration reload dismisses a command
+view to release its snapshot. Changes that do not trigger a configuration
+reload (including saved plugin settings and manual file edits) are checked on
+the next query/action, not continuously monitored.
+`Done`, `CopyText`, `ReplaceQuery`, same-plugin `Navigate` and authorized HTTP(S)
+URL outcomes are supported; internal mode navigation still starts a fresh
+connection. Numeric quick selection and background plugins are deferred. Descendant
 processes are not contained; only trusted local plugins should be used.
 
 ## Named commands (Agenda milestone, batch 2)
@@ -208,15 +221,15 @@ renderer also bounds its visible rows for commands returning more than six.
 Rich search fields use the validated placeholder. During a replacement query,
 only layout hints remain; previous rows and action leases are invalidated.
 A dedicated command's input is plain query text, including an empty query.
-Filtering text currently starts a replacement process as before; reusable
-sessions will be implemented separately. Filter metadata is displayed as a
-read-only summary until the protocol supports changes. The host owns icons,
+Filtering text reuses the process for an explicit command with `lifecycle:
+Session`, or starts a replacement process for OnDemand plugins. Filter metadata
+is displayed as a read-only summary until the protocol supports changes. The host owns icons,
 semantic colors and window dimensions.
 
 ### Preview using the test fixture
 
 Build with `just build-plugin-fixture`. Stage the fixture manifest (version
-0.1.1) and the newly built peer together, then install or update through Manager
+0.1.2) and the newly built peer together, then install or update through Manager
 and enable the fixture. The sample contains 12 fictional events in three groups.
 It neither accesses EventKit nor opens meeting URLs. Run:
 
@@ -230,3 +243,22 @@ search text to restore all results. Confirm the footer action matches the
 selection, the action menu returns to the same selection and the main shortcut
 returns to normal application search. Assign an unused global shortcut to
 Agenda preview if desired. Verify both themes and rounded corners after resizing.
+
+### Session smoke test (Agenda milestone, batch 6)
+
+Install/update the 0.1.2 fixture and explicitly enable it. Run:
+
+```text
+oml open --plugin org.example.fixture --command schedule
+```
+
+The result subtitle shows the test peer's process ID and query count. Type and
+clear text; the process ID must stay constant and the count must increase as
+queries finish (intermediate rapid edits may be coalesced). Invoke Copy or Done,
+then edit again: the same process must answer. Press Escape and verify the peer
+exits; reopen and check a new process with query count 1. Repeat with the
+`agenda-preview` command and a query with no matching events, then clear it.
+The original Calculator's automatic activation should be unchanged. In a dev
+build, a reused query has no spawn or handshake timing. The authorization timing
+includes package revalidation. There is no background polling or calendar data
+in this fixture.

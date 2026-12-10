@@ -1,5 +1,6 @@
-//! Plugin search. Only one request is outstanding; superseded work is
-//! cancelled, and the newest pending query replaces all intermediate queries.
+//! Plugin search. Only one request is outstanding; the newest pending query
+//! replaces intermediate edits. Explicit Session commands reuse their worker
+//! until the view changes, is dismissed, or the connection fails.
 use crate::{activation::Trigger, app::{Message, Notice}};
 use iced::{Task, futures::channel::oneshot};
 use oml_config::Paths;
@@ -7,9 +8,10 @@ use oml_plugin_config::approvals::Approvals;
 use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
-    manifest::{Capability, Manifest, valid_id},
+    manifest::{Capability, Lifecycle, Manifest, valid_id},
     presentation::ListPresentation,
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
+    settings::Values,
 };
 use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
 
@@ -76,7 +78,15 @@ struct ActionRequest {
     reply: oneshot::Sender<Result<Outcome, String>>,
 }
 
+struct QueryRequest {
+    value: PluginActivation,
+    reply: oneshot::Sender<Result<PluginReply, String>>,
+    #[cfg(feature = "dev-tools")]
+    queued: std::time::Instant,
+}
+
 enum WorkerRequest {
+    Query(QueryRequest),
     Invoke(ActionRequest),
     Stop,
 }
@@ -89,6 +99,7 @@ pub struct PluginReply {
     pub timing: oml_platform::ipc::PluginQueryTiming,
     presentation: Presentation,
     query_id: u64,
+    reusable: bool,
     actions: mpsc::SyncSender<WorkerRequest>,
 }
 
@@ -97,6 +108,39 @@ pub struct Presentation {
     pub name: String,
     pub icon: Option<iced::widget::image::Handle>,
     version: String,
+}
+
+// A foreground Session command may retain its process, but never its old
+// result IDs. Context changes and different entry commands start fresh.
+fn same_command(a: &PluginActivation, b: &PluginActivation) -> bool {
+    a.command.is_some() && a.plugin == b.plugin && a.command == b.command
+        && a.mode == b.mode && a.cwd == b.cwd && a.arguments == b.arguments
+}
+
+fn revalidate_lease(paths: &Paths, manifest: &Manifest, grant: &Approval, settings: &Values) -> Result<(), String> {
+    let package = Package::load(&paths.config.join("plugins"), &manifest.id).map_err(|error| error.to_string())?;
+    if package.manifest() != manifest { return Err("Plugin manifest changed; reopen the command".into()); }
+    if oml_plugin_config::load_settings(paths, package.manifest()).map_err(|error| error.to_string())? != *settings {
+        return Err("Plugin settings changed; reopen the command".into());
+    }
+    let current = approval(paths, &package)?;
+    if current.capabilities != grant.capabilities { return Err("Plugin grants changed; reopen the command".into()); }
+    Ok(())
+}
+
+fn await_query(generation: u64, receive: oneshot::Receiver<Result<PluginReply, String>>) -> Task<Message> {
+    Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin worker stopped".into())) }, move |result| Message::PluginResults(generation, result))
+}
+
+fn reuse_query(control: &mpsc::SyncSender<WorkerRequest>, value: PluginActivation, generation: u64) -> Task<Message> {
+    let (reply, receive) = oneshot::channel();
+    if control.try_send(WorkerRequest::Query(QueryRequest { value, reply,
+        #[cfg(feature = "dev-tools")]
+        queued: std::time::Instant::now(),
+    })).is_err() {
+        return Task::done(Message::PluginResults(generation, Err("Plugin session ended; edit the query to retry".into())));
+    }
+    await_query(generation, receive)
 }
 
 fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation, cached: Option<Presentation>) -> (Task<Message>, Option<JoinHandle<()>>, mpsc::SyncSender<WorkerRequest>) {
@@ -157,26 +201,59 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
             Ok((mut session, batch, manifest, original_approval, settings, presentation)) => {
                 #[cfg(feature = "dev-tools")]
                 { timing.worker_ms = started.elapsed().as_secs_f64() * 1000.0; }
+                let reusable = manifest.lifecycle == Lifecycle::Session && value.command.is_some() && trigger == Trigger::Explicit;
                 let has_items = !batch.items.is_empty();
-                let reply = PluginReply { items: batch.items, list: batch.presentation, presentation, query_id: batch.query_id, actions: reply_actions,
+                let reply = PluginReply { items: batch.items, list: batch.presentation, presentation: presentation.clone(), query_id: batch.query_id, reusable, actions: reply_actions.clone(),
                     #[cfg(feature = "dev-tools")]
                     timing,
                 };
-                if send.send(Ok(reply)).is_ok() && has_items && !cancel.is_cancelled()
-                    && let Ok(WorkerRequest::Invoke(action)) = inbox.recv() {
-                    // Re-read the current grant before invoking. Revocation or package
-                    // version changes invalidate the lease, even without reopening.
-                    let result = Package::load(&paths.config.join("plugins"), &value.plugin)
-                        .map_err(|error| error.to_string())
-                        .and_then(|package| {
-                            if package.manifest() != &manifest { return Err("Plugin manifest changed; query again".into()); }
-                            if oml_plugin_config::load_settings(&paths, package.manifest()).map_err(|error| error.to_string())? != settings { return Err("Plugin settings changed; query again".into()); }
-                            let current = approval(&paths, &package)?;
-                            if current.capabilities != original_approval.capabilities { return Err("Plugin grants changed; query again".into()); }
-                            Ok(())
-                        })
-                        .and_then(|()| session.invoke(action.invocation, &cancel).map_err(|error| error.to_string()));
-                    let _ = action.reply.send(result);
+                if send.send(Ok(reply)).is_err() || (!reusable && !has_items) { return; }
+                while !cancel.is_cancelled() {
+                    let Ok(request) = inbox.recv() else { break; };
+                    if cancel.is_cancelled() { break; }
+                    match request {
+                        WorkerRequest::Stop => break,
+                        WorkerRequest::Invoke(action) => {
+                            let result = revalidate_lease(&paths, &manifest, &original_approval, &settings)
+                                .and_then(|()| session.invoke(action.invocation, &cancel).map_err(|error| error.to_string()));
+                            let failed = result.is_err();
+                            if action.reply.send(result).is_err() || failed || !reusable { break; }
+                        }
+                        WorkerRequest::Query(request) => {
+                            let QueryRequest { value: next, reply,
+                                #[cfg(feature = "dev-tools")]
+                                queued,
+                            } = request;
+                            #[cfg(feature = "dev-tools")]
+                            let started = std::time::Instant::now();
+                            #[cfg(feature = "dev-tools")]
+                            let mut timing = oml_platform::ipc::PluginQueryTiming { plugin: next.plugin.clone(), queue_ms: queued.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
+                            let result = (|| {
+                                if !reusable || !same_command(&value, &next) { return Err("Plugin session scope changed".into()); }
+                                validate_activation(&next)?;
+                                revalidate_lease(&paths, &manifest, &original_approval, &settings)?;
+                                let mut query = resolve_query(&next, &manifest, &trigger)?;
+                                query.settings = settings.clone();
+                                #[cfg(feature = "dev-tools")]
+                                { timing.authorization_ms = started.elapsed().as_secs_f64() * 1000.0; }
+                                #[cfg(feature = "dev-tools")]
+                                let phase = std::time::Instant::now();
+                                let batch = session.query(query, &cancel).map_err(|error| error.to_string())?;
+                                #[cfg(feature = "dev-tools")]
+                                {
+                                    timing.query_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                                    timing.worker_ms = started.elapsed().as_secs_f64() * 1000.0;
+                                }
+                                Ok(PluginReply { items: batch.items, list: batch.presentation, presentation: presentation.clone(), query_id: batch.query_id,
+                                    reusable, actions: reply_actions.clone(),
+                                    #[cfg(feature = "dev-tools")]
+                                    timing,
+                                })
+                            })();
+                            let failed = result.is_err();
+                            if reply.send(result).is_err() || failed { break; }
+                        }
+                    }
                 }
                 // The worker owns and reaps the child, never the UI thread.
             }
@@ -185,7 +262,7 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
     });
     match worker {
         Ok(worker) => {
-            (Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin worker stopped".into())) }, move |result| Message::PluginResults(generation, result)), Some(worker), actions)
+            (await_query(generation, receive), Some(worker), actions)
         }
         Err(error) => (Task::done(Message::PluginResults(generation, Err(error.to_string()))), None, actions),
     }
@@ -206,16 +283,21 @@ pub struct PluginSearch {
     trigger: Trigger,
     cancel: Cancellation,
     worker_control: Option<mpsc::SyncSender<WorkerRequest>>,
+    reusable: bool,
     workers: Vec<JoinHandle<()>>,
 }
 impl PluginSearch {
-    pub fn clear(&mut self) {
+    fn stop_worker(&mut self) {
+        self.reusable = false;
         self.cancel.cancel();
         if let Some(control) = self.worker_control.take() {
             // Wake a worker waiting for an action even if its reply is still
             // queued in Iced. A full channel already has a request to wake it.
             let _ = control.try_send(WorkerRequest::Stop);
         }
+    }
+    pub fn clear(&mut self) {
+        self.stop_worker();
         self.generation = self.generation.wrapping_add(1);
         self.active = None;
         self.reply = None;
@@ -235,7 +317,19 @@ impl PluginSearch {
             active.plugin == value.plugin && active.command == value.command && active.mode == value.mode);
         let rich_view = same_view && self.rich_view;
         let placeholder = if same_view { self.search_placeholder.take() } else { None };
-        self.clear();
+        let keep_worker = trigger == Trigger::Explicit && self.trigger == Trigger::Explicit
+            && self.active.as_ref().is_some_and(|active| same_command(active, &value))
+            && self.worker_control.is_some() && (self.reusable || self.busy);
+        if keep_worker {
+            // Do not cancel a healthy Session connection just because another
+            // edit arrived. Coalesce to the latest query, invalidate old leases.
+            self.generation = self.generation.wrapping_add(1);
+            self.reply = None;
+            self.notice = None;
+            self.selected = 0;
+        } else {
+            self.clear();
+        }
         self.presentation = cached;
         self.rich_view = rich_view;
         self.search_placeholder = placeholder;
@@ -248,6 +342,13 @@ impl PluginSearch {
         if self.busy || !self.pending { return Task::none(); }
         let Some(value) = self.active.clone() else { return Task::none(); };
         self.pending = false;
+        if self.reusable && let Some(control) = &self.worker_control {
+            self.busy = true;
+            return reuse_query(control, value, self.generation);
+        }
+        // A non-reusable worker may still be waiting for an action on a
+        // superseded result. Wake it before replacing its handle.
+        self.stop_worker();
         self.workers.retain(|worker| !worker.is_finished());
         // At most one querying/acting worker and one worker reaping an old
         // session. Never grow the worker count on rapid input.
@@ -264,6 +365,14 @@ impl PluginSearch {
     }
     pub fn results(&mut self, generation: u64, result: Result<PluginReply, String>, paths: &Paths) -> Task<Message> {
         self.busy = false;
+        // Only a worker whose control handle survived set()/clear() may be
+        // reused. A stale reply from a different view cannot revive it.
+        if self.worker_control.is_some() {
+            self.reusable = result.as_ref().is_ok_and(|reply| reply.reusable);
+            if result.is_err() || (generation != self.generation && !self.reusable) {
+                self.stop_worker();
+            }
+        }
         if generation == self.generation && self.active.is_some() {
             match result {
                 Ok(reply) => {
@@ -309,8 +418,9 @@ impl PluginSearch {
         if sent.is_err() { return Task::done(Message::PluginInvoked(generation, Err("Plugin session ended".into()))); }
         Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin action worker stopped".into())) }, move |result| Message::PluginInvoked(generation, result))
     }
-    pub fn action_finished(&mut self, generation: u64, paths: &Paths) -> (bool, Task<Message>) {
+    pub fn action_finished(&mut self, generation: u64, succeeded: bool, paths: &Paths) -> (bool, Task<Message>) {
         self.busy = false;
+        if !succeeded || !self.reusable { self.stop_worker(); }
         (generation == self.generation && self.active.is_some(), self.pump(paths))
     }
     pub fn dismiss_after_copy(&self) -> bool { self.trigger != Trigger::Explicit }
@@ -334,6 +444,123 @@ mod tests {
         assert!(cancel.is_cancelled());
         assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
         assert!(search.worker_control.is_none());
+    }
+
+    fn command_activation() -> PluginActivation {
+        let mut value = parse_query("@org.example.fixture ").unwrap();
+        value.command = Some("agenda-preview".into());
+        value
+    }
+
+    fn empty_reply(control: &mpsc::SyncSender<WorkerRequest>, reusable: bool) -> PluginReply {
+        PluginReply { items: Vec::new(), list: Some(ListPresentation::default()),
+            presentation: Presentation { name: "Fixture".into(), icon: None, version: "0.1.2".into() },
+            query_id: 1, reusable, actions: control.clone(),
+            #[cfg(feature = "dev-tools")]
+            timing: Default::default(),
+        }
+    }
+
+    #[test]
+    fn session_edits_coalesce_even_during_initial_query_and_empty_results() {
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut value = command_activation();
+        let mut state = PluginSearch { active: Some(value.clone()), busy: true,
+            worker_control: Some(control.clone()), ..Default::default() };
+        let original = state.generation();
+        let cancel = state.cancel.clone();
+        value.query = "sta".into();
+        let _ = state.set(value.clone(), Trigger::Explicit, &paths);
+        value.query = "stand-up".into();
+        let _ = state.set(value.clone(), Trigger::Explicit, &paths);
+        assert!(!cancel.is_cancelled());
+        assert!(state.pending);
+        assert!(inbox.try_recv().is_err());
+        let _ = state.results(original, Ok(empty_reply(&control, true)), &paths);
+        assert!(state.reusable && state.busy && !state.pending);
+        assert!(state.reply.is_none());
+        let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected latest query"); };
+        assert_eq!(request.value, value);
+        let _ = state.results(state.generation(), Ok(empty_reply(&control, true)), &paths);
+        assert!(state.reusable && !state.busy);
+        assert!(state.reply.as_ref().unwrap().items.is_empty());
+        value.query.clear();
+        let _ = state.set(value.clone(), Trigger::Explicit, &paths);
+        let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected unfiltered query"); };
+        assert_eq!(request.value, value);
+        assert!(!cancel.is_cancelled());
+        state.clear();
+        assert!(cancel.is_cancelled());
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
+    }
+
+    #[test]
+    fn changing_command_context_stops_worker_and_late_reply_cannot_revive_it() {
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut value = command_activation();
+        let mut state = PluginSearch { active: Some(value.clone()), busy: true, reusable: true,
+            worker_control: Some(control.clone()), ..Default::default() };
+        let original = state.generation();
+        let cancel = state.cancel.clone();
+        value.cwd = Some("/tmp".into());
+        let _ = state.set(value, Trigger::Explicit, &paths);
+        assert!(cancel.is_cancelled());
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
+        assert!(!state.reusable);
+        state.clear();
+        let _ = state.results(original, Ok(empty_reply(&control, true)), &paths);
+        assert!(!state.reusable && !state.busy);
+        assert!(state.reply.is_none() && state.active.is_none());
+    }
+
+    #[test]
+    fn session_query_failure_releases_worker_and_result_lease() {
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut state = PluginSearch { active: Some(command_activation()), busy: true,
+            reusable: true, worker_control: Some(control), ..Default::default() };
+        let cancel = state.cancel.clone();
+        let _ = state.results(state.generation(), Err("Plugin settings changed".into()), &paths);
+        assert!(!state.reusable && !state.busy);
+        assert!(state.reply.is_none() && state.worker_control.is_none());
+        assert!(matches!(state.notice, Some(Notice::Error(_))));
+        assert!(cancel.is_cancelled());
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
+    }
+
+    #[test]
+    fn session_scope_includes_command_and_invocation_context_not_search_text() {
+        let a = command_activation();
+        let mut b = a.clone();
+        b.query = "filtered".into();
+        assert!(same_command(&a, &b));
+        b.arguments.insert("key".into(), "value".into());
+        assert!(!same_command(&a, &b));
+        b = a.clone();
+        b.command = Some("schedule".into());
+        assert!(!same_command(&a, &b));
+        b = a.clone();
+        b.command = None;
+        assert!(!same_command(&b, &b));
+    }
+
+    #[test]
+    fn successful_action_keeps_session_but_superseded_action_cannot_apply_effect() {
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut value = command_activation();
+        let mut state = PluginSearch { active: Some(value.clone()), busy: true, reusable: true,
+            worker_control: Some(control), ..Default::default() };
+        let original = state.generation();
+        value.query = "next".into();
+        let _ = state.set(value.clone(), Trigger::Explicit, &paths);
+        let (current, _) = state.action_finished(original, true, &paths);
+        assert!(!current && state.reusable && state.busy);
+        let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected latest query"); };
+        assert_eq!(request.value, value);
+        state.clear();
     }
 
     #[test]
@@ -426,6 +653,10 @@ mod tests {
         let grant = approval(&paths, &package).unwrap();
         assert!(grant.enabled);
         assert_eq!(grant.capabilities, vec![Capability::ClipboardWrite]);
+        let settings = oml_plugin_config::load_settings(&paths, package.manifest()).unwrap();
+        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings).is_ok());
+        oml_config::write_atomic(&file, r#"(version: 1, plugins: [])"#).unwrap();
+        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings).is_err());
     }
     #[test]
     fn stale_actions_and_clearing_invalidate_generation() {
