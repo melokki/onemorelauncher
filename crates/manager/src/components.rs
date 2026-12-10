@@ -205,3 +205,12 @@ mod tests {
         }
     }
 }
+
+/// Catalogue membership, not a signature or a grant of permissions.
+pub fn official_badge(p: Palette) -> Element<'static, Message> {
+    container(text("Official").size(11).color(p.accent_bright))
+        .padding([2, 6])
+        .style(move |_| container::Style::default().background(p.surface)
+            .border(iced::Border { color: p.border, width: 1.0, radius: 5.0.into() }))
+        .into()
+}

@@ -54,6 +54,11 @@ struct ActionRequest {
     reply: oneshot::Sender<Result<Outcome, String>>,
 }
 
+enum WorkerRequest {
+    Invoke(ActionRequest),
+    Stop,
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginReply {
     pub items: Vec<SearchResult>,
@@ -61,7 +66,7 @@ pub struct PluginReply {
     pub timing: oml_platform::ipc::PluginQueryTiming,
     presentation: Presentation,
     query_id: u64,
-    actions: mpsc::SyncSender<ActionRequest>,
+    actions: mpsc::SyncSender<WorkerRequest>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,8 +76,11 @@ pub struct Presentation {
     version: String,
 }
 
-fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation, cached: Option<Presentation>) -> (Task<Message>, Option<JoinHandle<()>>) {
+fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation, cached: Option<Presentation>) -> (Task<Message>, Option<JoinHandle<()>>, mpsc::SyncSender<WorkerRequest>) {
     let (send, receive) = oneshot::channel();
+    // Keep an independent stop handle even before the UI receives a reply.
+    let (actions, inbox) = mpsc::sync_channel::<WorkerRequest>(1);
+    let reply_actions = actions.clone();
     #[cfg(feature = "dev-tools")]
     let queued = std::time::Instant::now();
     let worker = std::thread::Builder::new().name("oml-plugin-query".into()).spawn(move || {
@@ -124,14 +132,15 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
         })();
         match result {
             Ok((mut session, batch, manifest, original_approval, settings, presentation)) => {
-                let (actions, inbox) = mpsc::sync_channel::<ActionRequest>(1);
                 #[cfg(feature = "dev-tools")]
                 { timing.worker_ms = started.elapsed().as_secs_f64() * 1000.0; }
-                let reply = PluginReply { items: batch.items, presentation, query_id: batch.query_id, actions,
+                let has_items = !batch.items.is_empty();
+                let reply = PluginReply { items: batch.items, presentation, query_id: batch.query_id, actions: reply_actions,
                     #[cfg(feature = "dev-tools")]
                     timing,
                 };
-                if send.send(Ok(reply)).is_ok() && let Ok(action) = inbox.recv() {
+                if send.send(Ok(reply)).is_ok() && has_items && !cancel.is_cancelled()
+                    && let Ok(WorkerRequest::Invoke(action)) = inbox.recv() {
                     // Re-read the current grant before invoking. Revocation or package
                     // version changes invalidate the lease, even without reopening.
                     let result = Package::load(&paths.config.join("plugins"), &value.plugin)
@@ -153,9 +162,9 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
     });
     match worker {
         Ok(worker) => {
-            (Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin worker stopped".into())) }, move |result| Message::PluginResults(generation, result)), Some(worker))
+            (Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin worker stopped".into())) }, move |result| Message::PluginResults(generation, result)), Some(worker), actions)
         }
-        Err(error) => (Task::done(Message::PluginResults(generation, Err(error.to_string()))), None),
+        Err(error) => (Task::done(Message::PluginResults(generation, Err(error.to_string()))), None, actions),
     }
 }
 
@@ -171,11 +180,17 @@ pub struct PluginSearch {
     pending: bool,
     trigger: Trigger,
     cancel: Cancellation,
+    worker_control: Option<mpsc::SyncSender<WorkerRequest>>,
     workers: Vec<JoinHandle<()>>,
 }
 impl PluginSearch {
     pub fn clear(&mut self) {
         self.cancel.cancel();
+        if let Some(control) = self.worker_control.take() {
+            // Wake a worker waiting for an action even if its reply is still
+            // queued in Iced. A full channel already has a request to wake it.
+            let _ = control.try_send(WorkerRequest::Stop);
+        }
         self.generation = self.generation.wrapping_add(1);
         self.active = None;
         self.reply = None;
@@ -207,8 +222,9 @@ impl PluginSearch {
         }
         self.busy = true;
         self.cancel = Cancellation::default();
-        let (task, worker) = query_task(paths.clone(), value, self.trigger.clone(), self.generation, self.cancel.clone(), self.presentation.clone());
+        let (task, worker, control) = query_task(paths.clone(), value, self.trigger.clone(), self.generation, self.cancel.clone(), self.presentation.clone());
         self.workers.extend(worker);
+        self.worker_control = Some(control);
         task
     }
     pub fn results(&mut self, generation: u64, result: Result<PluginReply, String>, paths: &Paths) -> Task<Message> {
@@ -218,6 +234,9 @@ impl PluginSearch {
                 Ok(reply) => { self.presentation = Some(reply.presentation.clone()); self.reply = Some(reply); },
                 Err(error) => self.notice = Some(Notice::Error(error)),
             }
+        } else {
+            // Release stale reply handles before scheduling the newest query.
+            drop(result);
         }
         self.pump(paths)
     }
@@ -245,7 +264,7 @@ impl PluginSearch {
         let invocation = Invocation { query_id: reply.query_id, result_id: item.id.clone(), action_id: action.id.clone() };
         let generation = self.generation;
         self.busy = true;
-        let sent = reply.actions.try_send(ActionRequest { invocation, reply: send });
+        let sent = reply.actions.try_send(WorkerRequest::Invoke(ActionRequest { invocation, reply: send }));
         self.reply = None;
         if sent.is_err() { return Task::done(Message::PluginInvoked(generation, Err("Plugin session ended".into()))); }
         Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin action worker stopped".into())) }, move |result| Message::PluginInvoked(generation, result))
@@ -265,6 +284,18 @@ impl PluginSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clearing_search_signals_worker_even_when_reply_sender_survives() {
+        let (control, inbox) = mpsc::sync_channel(1);
+        let _retained_reply_sender = control.clone();
+        let mut search = PluginSearch { worker_control: Some(control), ..Default::default() };
+        let cancel = search.cancel.clone();
+        search.clear();
+        assert!(cancel.is_cancelled());
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
+        assert!(search.worker_control.is_none());
+    }
+
     #[test]
     fn explicit_only_and_no_context_by_default() {
         assert!(parse_query("Firefox").is_none());

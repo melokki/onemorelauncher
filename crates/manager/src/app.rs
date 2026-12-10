@@ -238,6 +238,12 @@ impl App {
     }
 
     fn reduce(&mut self, message: Message) -> Task<Message> {
+        // A quit requested during a save/build is terminal. Do not reopen
+        // the Manager or start another operation while its worker unwinds.
+        if self.close_pending && !matches!(&message, Message::Saved(..) | Message::Refreshed(..)
+            | Message::MarketplaceLoaded(..) | Message::MarketplaceFinished(..) | Message::PackageInspected(..)) {
+            return Task::none();
+        }
         #[cfg(feature = "dev-tools")]
         if let Message::DeveloperFinished(benchmark,result) = &message {
             self.developer.finish(*benchmark,result.clone());
@@ -250,7 +256,7 @@ impl App {
             return Task::none();
         }
         // A confirmation must not allow keyboard or pointer activation of underlying controls.
-        if (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults || self.marketplace_review.is_some() || self.marketplace_review_all || self.confirm_reset || self.marketplace_clear_confirm) && !matches!(&message,
+        if !self.close_pending && (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults || self.marketplace_review.is_some() || self.marketplace_review_all || self.confirm_reset || self.marketplace_clear_confirm) && !matches!(&message,
             Message::ConfirmPluginChange(..) | Message::PluginDefaults | Message::CancelDialog |
             Message::MarketplaceInstall(..) | Message::MarketplaceConfirmAll | Message::MarketplaceCancelReview |
             Message::ResetHistory | Message::CancelReset | Message::MarketplaceConfirmClearCache | Message::MarketplaceCancelClearCache |

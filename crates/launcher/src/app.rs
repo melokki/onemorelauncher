@@ -688,8 +688,10 @@ impl App {
             }
             Message::Command(Command::Close) => self.dismiss(),
             Message::Command(Command::Toggle) => {
-                self.wants_window = !self.wants_window;
-                self.reconcile()
+                if self.wants_window { self.dismiss() } else {
+                    self.wants_window = true;
+                    self.reconcile()
+                }
             }
             Message::ResetHistory(ack) => {
                 let _ = ack.send(self.reset_history());

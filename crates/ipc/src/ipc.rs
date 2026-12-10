@@ -330,11 +330,27 @@ fn handle(stream: UnixStream, dispatch: &mut impl FnMut(Command) -> Reply) -> io
     })
 }
 
+/// Bound the entire request read, including the header and length prefix.
+fn read_until(stream: &mut UnixStream, mut buffer: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !buffer.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut, "IPC request deadline")); }
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(buffer) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "IPC request truncated")),
+            Ok(count) => buffer = &mut buffer[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn handle_request(mut stream: UnixStream, dispatch: &mut impl FnMut(Incoming) -> Reply) -> io::Result<()> {
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    let deadline = Instant::now() + TIMEOUT;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut request = [0; 2];
-    stream.read_exact(&mut request)?;
+    read_until(&mut stream, &mut request, deadline)?;
     #[cfg(feature = "dev-tools")]
     if request == [MAGIC, DEV_SNAPSHOT] {
         let mut snapshot = DEVELOPER.lock().map_err(|_| io::Error::other("developer snapshot unavailable"))?.clone();
@@ -346,21 +362,11 @@ fn handle_request(mut stream: UnixStream, dispatch: &mut impl FnMut(Incoming) ->
     let reply = if request[0] == MAGIC {
         if request[1] == ACTIVATE_PLUGIN {
             let mut size = [0; 4];
-            stream.read_exact(&mut size)?;
+            read_until(&mut stream, &mut size, deadline)?;
             let size = u32::from_be_bytes(size) as usize;
             if size > MAX_ACTIVATION || size == 0 { Reply::Rejected } else {
                 let mut payload = vec![0; size];
-                // Bound the entire read, not only individual socket operations.
-                let deadline = Instant::now() + TIMEOUT;
-                let mut offset = 0;
-                while offset < size {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut, "activation deadline")); }
-                    stream.set_read_timeout(Some(remaining))?;
-                    let count = stream.read(&mut payload[offset..])?;
-                    if count == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "activation truncated")); }
-                    offset += count;
-                }
+                read_until(&mut stream, &mut payload, deadline)?;
                 serde_json::from_slice(&payload).map_or(Reply::Rejected, |activation| dispatch(Incoming::Plugin(activation)))
             }
         } else {
@@ -557,6 +563,24 @@ mod tests {
         });
         endpoint.activate_plugin(&activation).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn expired_request_deadline_does_not_consume_buffered_bytes() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        client.write_all(&[MAGIC]).unwrap();
+        let mut byte = [0];
+        assert_eq!(read_until(&mut server, &mut byte, Instant::now()).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        read_until(&mut server, &mut byte, Instant::now() + TIMEOUT).unwrap();
+        assert_eq!(byte, [MAGIC]);
+    }
+
+    #[test]
+    fn truncated_request_is_not_dispatched() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&[MAGIC, ACTIVATE_PLUGIN, 0, 0, 0, 5, b'{']).unwrap();
+        drop(client);
+        assert_eq!(handle_request(server, &mut |_| panic!("truncated request dispatched")).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

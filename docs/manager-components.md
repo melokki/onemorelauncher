@@ -136,3 +136,11 @@ built-in palettes; native layout and pixel rendering still require smoke tests.
 - Verify Appearance and the extension select control in both built-in themes,
   including opening and dismissing the dropdown. Test shortcut rejection and
   offline preference saves, and replay the welcome setup.
+
+### Official catalogue marker
+
+Extension list and detail titles use the same compact, theme-aware Official
+badge when the extension ID appears in the loaded official catalogue. It
+replaces the duplicate Official metadata in the list. This indicates catalogue
+membership, not verification of the installed executable or authorization.
+Local extensions without a matching catalogue entry retain their Local label.

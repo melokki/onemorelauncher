@@ -408,13 +408,15 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
             Some(Ok(true)) => ("Enabled", p.success), Some(Ok(false)) => ("Disabled", p.muted),
             Some(Err(_)) => ("Unavailable", p.warning), None => ("Not installed", p.muted),
         };
-        let metadata = row![text(version).size(m::CAPTION).color(if update { p.accent_bright } else { p.muted }),
-            text("·").size(m::CAPTION).color(p.muted), text(status).size(m::CAPTION).color(status_color),
-            text(if offered.is_some() { "· Official" } else { "· Local" }).size(m::CAPTION).color(p.muted)].spacing(5);
+        let mut metadata = row![text(version).size(m::CAPTION).color(if update { p.accent_bright } else { p.muted }),
+            text("·").size(m::CAPTION).color(p.muted), text(status).size(m::CAPTION).color(status_color)].spacing(5);
+        let mut title = row![text(name).size(16).color(p.foreground)].spacing(8).align_y(Alignment::Center);
+        if offered.is_some() { title = title.push(components::official_badge(p)); }
+        else { metadata = metadata.push(text("· Local").size(m::CAPTION).color(p.muted)); }
         let icon = crate::plugin_icon::preferred(entry.and_then(|e| e.icon.as_deref()), offer.and_then(|o| o.icon.as_deref()));
         let icon_key = format!("{}:{id}", if entry.is_some() { "installed" } else { "catalogue" });
         let mut labels = row![components::plugin_icon(&app.artwork, &icon_key, icon, 38, p),
-            column![text(name).size(16).color(p.foreground), text(details).size(m::CAPTION).color(p.muted), metadata].spacing(2).width(Length::Fill)]
+            column![title, text(details).size(m::CAPTION).color(p.muted), metadata].spacing(2).width(Length::Fill)]
             .spacing(10).align_y(Alignment::Center).width(Length::Fill);
         if entry.is_some() && !building && !update { labels = labels.push(text("›").size(17).color(p.muted)); }
         let left: Element<'_, Message> = if entry.is_some() {
@@ -531,8 +533,10 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     let offer = app.marketplace.as_ref().and_then(|c| c.offers.iter().find(|o| o.manifest.id == entry.id));
     let icon = crate::plugin_icon::preferred(entry.icon.as_deref(), offer.and_then(|o| o.icon.as_deref()));
     let key = format!("installed:{}",entry.id);
+    let mut title = row![text(manifest.name.as_str()).size(24).color(p.foreground)].spacing(8).align_y(Alignment::Center);
+    if offer.is_some() { title = title.push(components::official_badge(p)); }
     content = content.push(row![components::plugin_icon(&app.artwork,&key,icon,48,p),
-        column![text(manifest.name.as_str()).size(24).color(p.foreground), text(format!("{} · v{} · {}", manifest.publisher, manifest.version, status)).size(m::CAPTION).color(p.muted),
+        column![title, text(format!("{} · v{} · {}", manifest.publisher, manifest.version, status)).size(m::CAPTION).color(p.muted),
             text(manifest.description.as_str()).size(m::CAPTION).color(p.muted)].spacing(3).width(Length::Fill),
         controls::with_tooltip(toggle.into(), match &entry.enabled { Ok(true) => "Extension enabled", Ok(false) => "Extension disabled", Err(_) => "Extension unavailable" }, p), menu].spacing(10).align_y(Alignment::Center));
     if detail_building(app) { content = content.push(build_progress(app, p)); }
