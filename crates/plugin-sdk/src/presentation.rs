@@ -17,6 +17,16 @@ pub struct ListPresentation {
     pub groups: Vec<Group>,
     pub rows: Vec<RowPresentation>,
     pub filters: Vec<Filter>,
+    /// A non-searchable status screen with at most one explicit action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusKind {
+    Info,
+    Error,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +139,13 @@ impl ListPresentation {
                 || summary.secondary.as_ref().is_some_and(|item| !text(&item.label, 128) || !text(&item.value, 512)))
         {
             return Err("invalid presentation summary");
+        }
+        if self.status.is_some()
+            && (self.summary.as_ref().is_none_or(|summary| summary.subtitle.is_none() || summary.secondary.is_some())
+                || !self.groups.is_empty() || !self.rows.is_empty() || !self.filters.is_empty()
+                || items.len() > 1 || items.iter().any(|item| item.actions.len() != 1))
+        {
+            return Err("invalid status presentation");
         }
         if self.groups.len() > MAX_GROUPS || self.rows.len() > items.len() || self.filters.len() > MAX_FILTERS {
             return Err("presentation limit exceeded");

@@ -5,7 +5,7 @@ use iced::widget::{Column, Id, button, column, container, image, rich_text, row,
 use iced::{Alignment, Border, Color, Element, Length};
 use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
-use oml_plugin_sdk::presentation::{Icon, ListPresentation, Tone};
+use oml_plugin_sdk::presentation::{Icon, ListPresentation, StatusKind, Tone};
 use oml_design_system::{Palette, keycap};
 
 pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a Notice>, id: iced::window::Id) -> Element<'a, Message> {
@@ -185,7 +185,45 @@ fn visible_group_headers(list: &ListPresentation, range: std::ops::Range<usize>)
     headers
 }
 
+// Group headings consume viewport space too. Choose the largest range that
+// fits the fixed window, including a repeated heading on a continued group.
+fn rich_range(list: &ListPresentation, count: usize, selected: usize) -> std::ops::Range<usize> {
+    let budget = if list.filters.is_empty() { 350 } else { 320 };
+    for capacity in (1..=window_layout::RICH_VISIBLE_ROWS).rev() {
+        let range = window_layout::viewport_range(count, selected, capacity);
+        let headers = visible_group_headers(list, range.clone()).len();
+        let height = range.len() * usize::from(window_layout::RICH_ROW_HEIGHT + window_layout::ROW_GAP)
+            + headers * usize::from(20 + window_layout::ROW_GAP);
+        if height <= budget { return range; }
+    }
+    window_layout::viewport_range(count, selected, 1)
+}
+
+fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPresentation, kind: StatusKind, generation: u64, p: Palette) -> Element<'a, Message> {
+    let summary = list.summary.as_ref().expect("validated status summary");
+    let error = kind == StatusKind::Error;
+    let mut content = column![
+        text(glyph(if error { Icon::Warning } else { Icon::Info })).size(28).color(if error { p.danger } else { p.accent_bright }),
+        text(summary.title.as_str()).size(22).color(p.foreground),
+        text(summary.subtitle.as_deref().unwrap_or("")).size(14).color(p.muted),
+    ].spacing(10).align_x(Alignment::Center).width(Length::Fill);
+    let mut footer = row![text("»").size(18).color(p.accent_bright), text("Extension status").size(11).color(p.muted).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+    if let Some(item) = reply.items.first() && let Some(action) = item.actions.first() {
+        content = content.push(button(row![text(action.label.as_str()).size(14), keycap::key("enter", true, p)].spacing(12).align_y(Alignment::Center))
+            .padding([9, 14]).style(move |_, status| p.result(true, status))
+            .on_press(Message::PluginInvokeRow(generation, item.id.clone())));
+        footer = footer.push(hint("enter", &action.label, p));
+    }
+    footer = footer.push(button(hint("esc", "Dismiss", p)).padding(2)
+        .style(move |_, status| p.result(false, status)).on_press(Message::Command(Command::Close)));
+    panel(column![container(content).width(Length::Fill).height(Length::Fill).align_y(iced::alignment::Vertical::Center),
+        container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
+}
+
 fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id) -> Element<'a, Message> {
+    if !state.busy && let Some(reply) = &state.reply && let Some(list) = &reply.list && let Some(kind) = list.status {
+        return presented_status(reply, list, kind, state.generation(), p);
+    }
     let field = text_input(state.search_placeholder.as_deref().unwrap_or("Search extension…"), query)
         .id(Id::new(SEARCH_ID)).on_input(Message::QueryChanged).size(22).padding([12, 14])
         .width(Length::Fill).style(move |_, status| p.input(status));
@@ -211,12 +249,12 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                 .map(|option| format!("{}: {}", shorten(&filter.label, 20), shorten(&option.label, 24)))).collect::<Vec<_>>().join("  ·  ");
             body = body.push(container(text(shorten(&labels, 90)).size(12).color(p.muted)).height(20));
         }
-        let range = window_layout::viewport_range(reply.items.len(), state.selected, window_layout::RICH_VISIBLE_ROWS);
+        let range = rich_range(list, reply.items.len(), state.selected);
         count = if range.is_empty() { "0 results".into() } else { format!("{}–{} of {}", range.start + 1, range.end, reply.items.len()) };
         let headers = visible_group_headers(list, range.clone());
         if range.is_empty() { body = body.push(status("No matching results", "Try another query.", false, p)); }
         let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
-        for index in range {
+        for index in range.clone() {
             if let Some((_, group)) = headers.iter().find(|(start, _)| *start == index) {
                 let mut heading = row![text(shorten(&group.title, 42)).size(12).color(p.foreground)].spacing(8).align_y(Alignment::Center);
                 if let Some(subtitle) = &group.subtitle { heading = heading.push(text(shorten(subtitle, 36)).size(11).color(p.muted)); }
@@ -236,7 +274,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
             if list.rows.iter().any(|row| row.leading_text.is_some()) {
                 content = content.push(container(text(shorten(decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or(""), 22)).size(12).color(color)).width(116));
             }
-            let mut labels = column![text(shorten(&item.title, 42)).size(15).color(color)].width(Length::Fill);
+            let mut labels = column![text(shorten(&item.title, 64)).size(15).color(color)].width(Length::Fill);
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 50)).size(11).color(p.muted)); }
             content = content.push(labels);
             if let Some(decoration) = decoration {
@@ -252,7 +290,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                 .style(move |_, status| p.result(selected, status))
                 .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
         }
-        body = body.push(rows);
+        body = body.push(result_viewport(rows, reply.items.len(), range, window_layout::RICH_ROW_HEIGHT, p));
     } else if let Some(notice) = &state.notice {
         body = body.push(status(if notice.is_error() { "Extension error" } else { "Extension status" }, shorten(notice.text(), 240), notice.is_error(), p));
     }
@@ -266,7 +304,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
     let p = theme.palette;
     let mut header = column![text("Actions").size(22).color(p.accent_bright), text(shorten(&state.title, 80)).size(16).color(p.foreground)].spacing(4);
-    if let Some(preview) = &state.preview { header = header.push(text(shorten(preview, 110)).size(12).color(p.muted)); }
+    if let Some(preview) = &state.preview { header = header.push(text(shorten(preview, 180)).size(12).color(p.muted)); }
     let range = window_layout::action_range(state.choices.len(), state.selected);
     let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
     for index in range.clone() {
@@ -382,4 +420,17 @@ mod tests {
         assert!(visible_group_headers(&list, 9..9).is_empty());
         assert!(visible_group_headers(&list, 3..3).is_empty());
     }
+
+    #[test]
+    fn rich_range_accounts_for_group_headers() {
+        let groups = (0..15).map(|i| Group { id: format!("group-{i}"), title: format!("Group {i}"), subtitle: None, result_ids: vec![format!("row-{i}")] }).collect();
+        let list = ListPresentation { groups, ..Default::default() };
+        for selected in 0..15 {
+            let range = rich_range(&list, 15, selected);
+            assert!(range.contains(&selected));
+            assert_eq!(range.len(), 5);
+        }
+        assert_eq!(rich_range(&ListPresentation::default(), 15, 0), 0..7);
+    }
+
 }

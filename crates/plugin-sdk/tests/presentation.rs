@@ -22,6 +22,7 @@ fn presentation() -> ListPresentation {
         ],
         rows: vec![RowPresentation { result_id: "first".into(), leading_icon: Some(Icon::CheckCircle), leading_text: Some("09:00".into()), tone: Tone::Muted,
             accessories: vec![Accessory { icon: Some(Icon::People), text: Some("5".into()), tone: Tone::Normal }] }],
+        status: None,
         filters: vec![Filter { id: "source".into(), label: "Source".into(), selected: "all".into(), options: vec![FilterOption { id: "all".into(), label: "All sources".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
     }
 }
@@ -120,4 +121,23 @@ fn presentation_rejects_control_characters_oversized_text_and_unknown_fields() {
     assert!(p.validate(&items).is_err());
     assert!(serde_json::from_str::<ListPresentation>(r#"{"html":"<b>hi</b>"}"#).is_err());
     assert!(serde_json::from_str::<Icon>(r#""arbitrary-icon""#).is_err());
+}
+
+#[test]
+fn status_screen_requires_message_and_at_most_one_action() {
+    use oml_plugin_sdk::presentation::StatusKind;
+    let mut list = ListPresentation {
+        summary: Some(Summary { title: "Access required".into(), subtitle: Some("Allow access to continue.".into()), secondary: None }),
+        status: Some(StatusKind::Info),
+        ..Default::default()
+    };
+    let items = results();
+    assert!(list.validate(&[]).is_ok());
+    assert!(list.validate(&items[..1]).is_ok());
+    assert!(list.validate(&items).is_err());
+    list.summary = None;
+    assert!(list.validate(&[]).is_err());
+    list.status = None;
+    assert!(list.validate(&[]).is_ok());
+    assert!(!serde_json::to_string(&list).unwrap().contains("status"));
 }

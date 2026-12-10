@@ -409,7 +409,7 @@ impl App {
 
     fn toggle_actions(&mut self) -> Task<Message> {
         if self.palette.take().is_some() { return operation::focus(Id::new(SEARCH_ID)); }
-        if self.launching.is_some() || self.plugins.busy { return Task::none(); }
+        if self.launching.is_some() || self.plugins.busy || self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) { return Task::none(); }
         self.palette_token = self.palette_token.wrapping_add(1);
         self.palette = if self.plugins.active.is_some() {
             self.plugins.reply.as_ref().and_then(|reply| reply.items.get(self.plugins.selected))
@@ -469,10 +469,16 @@ impl App {
         if !self.wants_window || self.resize_pending { return Task::none(); }
         let rich = self.plugins.active.is_some() && self.plugins.rich_view;
         let width = if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
-        let height = if rich {
-            window_layout::RICH_HEIGHT
-        } else if let Some(palette) = &self.palette {
+        let height = if let Some(palette) = &self.palette {
             window_layout::actions(palette.choices.len(), palette.preview.is_some())
+        } else if rich {
+            if self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) {
+                window_layout::STATUS_HEIGHT
+            } else if self.plugins.busy {
+                return Task::none();
+            } else {
+                window_layout::RICH_HEIGHT
+            }
         } else if self.plugins.active.is_some() {
             // Keep the previous size until the latest query actually settles.
             if self.plugins.busy { return Task::none(); }
