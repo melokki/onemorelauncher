@@ -31,13 +31,13 @@ fn sibling(executable: &Path) -> PathBuf {
 pub fn executable() -> io::Result<PathBuf> {
     let path = sibling(&std::env::current_exe()?);
     if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, format!("Manager not installed at {}. The Manager UI arrives in Batch 8.", path.display())));
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("Manager not installed at {}. Build or reinstall the companion Manager.", path.display())));
     }
     Ok(path)
 }
 
 /// Blocking; invoke on a worker or from a CLI process, never the GUI thread.
-/// The manager will own its own single-instance routing in Batch 8.
+/// The Manager routes subsequent invocations to its existing window.
 pub fn open(page: Page) -> io::Result<()> {
     let status = Command::new(executable()?)
         .arg(page.argument())

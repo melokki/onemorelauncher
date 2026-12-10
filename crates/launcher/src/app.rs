@@ -119,6 +119,9 @@ impl App {
             std::thread::Builder::new().name("oml-ipc".into()).spawn(move || {
                 let mut sender = ipc_sender;
                 if let Err(error) = oml_platform::ipc::serve(listener, |command| {
+                    if matches!(command, Command::ShowSettings | Command::ShowMarketplace) {
+                        return Reply::Rejected;
+                    }
                     if command == Command::ReloadConfig {
                         let (ack, reply) = std::sync::mpsc::sync_channel(1);
                         if sender.try_send(Message::ReloadConfig(ack)).is_err() { return Reply::Rejected; }

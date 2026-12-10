@@ -1,0 +1,12 @@
+[package]
+name = "oml-design-system"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+oml-config.workspace = true
+iced.workspace = true
+
+[lints]
+workspace = true

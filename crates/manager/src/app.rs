@@ -1,0 +1,224 @@
+use iced::futures::channel::{mpsc, oneshot};
+use iced::{Element, Size, Subscription, Task, Theme, window};
+use oml_config::{Paths, Preferences};
+use oml_design_system::LauncherTheme;
+use oml_ipc::{Command, ipc::{self, Endpoint, Instance, Reply}};
+use std::os::unix::net::UnixListener;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area { Preferences, Extensions, System }
+
+impl Area {
+    pub const ALL: [Self; 3] = [Self::Preferences, Self::Extensions, Self::System];
+    pub fn label(self) -> &'static str {
+        match self { Self::Preferences => "Preferences", Self::Extensions => "Extensions", Self::System => "System" }
+    }
+    pub fn pages(self) -> &'static [Page] {
+        match self {
+            Self::Preferences => &[Page::General, Page::Appearance, Page::Shortcuts, Page::Search],
+            Self::Extensions => &[Page::Discover, Page::Installed, Page::Installation],
+            Self::System => &[Page::Diagnostics, Page::Updates, Page::About],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page { General, Appearance, Shortcuts, Search, Discover, Installed, Installation, Diagnostics, Updates, About }
+
+impl Page {
+    pub fn area(self) -> Area {
+        match self {
+            Self::General | Self::Appearance | Self::Shortcuts | Self::Search => Area::Preferences,
+            Self::Discover | Self::Installed | Self::Installation => Area::Extensions,
+            Self::Diagnostics | Self::Updates | Self::About => Area::System,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General", Self::Appearance => "Appearance", Self::Shortcuts => "Shortcuts", Self::Search => "Search",
+            Self::Discover => "Discover", Self::Installed => "Installed", Self::Installation => "Installation",
+            Self::Diagnostics => "Diagnostics", Self::Updates => "Updates", Self::About => "About",
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::General => "≡", Self::Appearance => "◐", Self::Shortcuts => "⌘", Self::Search => "⌕",
+            Self::Discover => "◇", Self::Installed => "▤", Self::Installation => "↓", Self::Diagnostics => "∿", Self::Updates => "↻", Self::About => "ⓘ",
+        }
+    }
+    pub fn heading(self) -> &'static str {
+        match self {
+            Self::General => "Make it yours.", Self::Appearance => "Your desktop. Your style.", Self::Shortcuts => "At your fingertips.", Self::Search => "Find things faster.",
+            Self::Discover => "Beyond the basics.", Self::Installed => "Your extensions.", Self::Installation => "Install your way.", Self::Diagnostics => "Small by design.", Self::Updates => "Stay up to date.", Self::About => "One More Launcher",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Connection { Checking, Connected, Offline, Unavailable(String) }
+impl Connection {
+    pub fn label(&self) -> &str {
+        match self { Self::Checking => "Checking…", Self::Connected => "Launcher connected", Self::Offline => "Launcher not running", Self::Unavailable(_) => "Connection unavailable" }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh,
+    Refreshed(Box<Snapshot>), IpcFailed(String), PreviewTheme(bool), RestoreTheme,
+}
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub preferences: Option<Preferences>,
+    pub theme: Option<LauncherTheme>,
+    pub config_path: Option<String>,
+    pub config_error: Option<String>,
+    pub connection: Connection,
+}
+
+pub struct App {
+    pub page: Page,
+    pub theme: LauncherTheme,
+    pub dark: LauncherTheme,
+    pub light: LauncherTheme,
+    pub snapshot: Snapshot,
+    pub refreshing: bool,
+    pub preview: bool,
+    pub ipc_error: Option<String>,
+    id: window::Id,
+}
+
+pub fn run(page: Page, listener: UnixListener) -> iced::Result {
+    iced::daemon(move || App::boot(page, &listener), App::update, crate::view::manager)
+        .title(|_: &App, _: window::Id| String::from("One More Launcher Manager"))
+        .theme(|app: &App, _: window::Id| app.theme.iced())
+        .subscription(|_: &App| Subscription::batch([
+            window::close_events().map(Message::Closed),
+            window::close_requests().map(Message::Closed),
+        ]))
+        .run()
+}
+
+impl App {
+    fn boot(page: Page, listener: &UnixListener) -> (Self, Task<Message>) {
+        let (mut sender, receiver) = mpsc::channel(16);
+        let worker = listener.try_clone().and_then(|listener| std::thread::Builder::new().name("oml-manager-ipc".into()).spawn(move || {
+            if let Err(error) = ipc::serve(listener, |command| {
+                let page = match command {
+                    Command::ShowSettings => Page::General,
+                    Command::ShowMarketplace => Page::Discover,
+                    _ => return Reply::Rejected,
+                };
+                Reply::from(sender.try_send(Message::Activate(page)).is_ok())
+            }) {
+                let _ = sender.try_send(Message::IpcFailed(error.to_string()));
+            }
+        }));
+        let (id, open) = window::open(window::Settings {
+            size: Size::new(900.0, 660.0),
+            min_size: Some(Size::new(720.0, 520.0)),
+            position: window::Position::Centered,
+            decorations: true,
+            resizable: true,
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        });
+        let dark = LauncherTheme::dark().expect("bundled theme tested");
+        let light = LauncherTheme::light().expect("bundled theme tested");
+        let mut app = Self {
+            page, theme: dark.clone(), dark, light,
+            snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking },
+            refreshing: true, preview: false, ipc_error: None, id,
+        };
+        if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
+        (app, Task::batch([Task::run(receiver, std::convert::identity), open.map(Message::Opened), refresh()]))
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Navigate(page) => self.page = page,
+            Message::Activate(page) => {
+                self.page = page;
+                return Task::batch([window::minimize(self.id, false), window::gain_focus(self.id)]);
+            }
+            Message::Opened(id) if id == self.id => return window::gain_focus(id),
+            Message::Closed(id) if id == self.id => return iced::exit(),
+            Message::Refresh if !self.refreshing => {
+                self.refreshing = true;
+                self.snapshot.connection = Connection::Checking;
+                return refresh();
+            }
+            Message::Refreshed(snapshot) => {
+                self.refreshing = false;
+                if !self.preview && let Some(theme) = &snapshot.theme { self.theme = theme.clone(); }
+                self.snapshot = *snapshot;
+            }
+            Message::IpcFailed(error) => self.ipc_error = Some(error),
+            Message::PreviewTheme(light) => {
+                self.preview = true;
+                self.theme = if light { self.light.clone() } else { self.dark.clone() };
+            }
+            Message::RestoreTheme => {
+                self.preview = false;
+                self.theme = self.snapshot.theme.clone().unwrap_or_else(|| self.dark.clone());
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+fn refresh() -> Task<Message> {
+    let (sender, receiver) = oneshot::channel();
+    match std::thread::Builder::new().name("oml-manager-refresh".into()).spawn(move || { let _ = sender.send(read_snapshot()); }) {
+        Ok(_) => Task::perform(async move {
+            receiver.await.unwrap_or_else(|_| failed_snapshot("Refresh worker stopped".into()))
+        }, |snapshot| Message::Refreshed(Box::new(snapshot))),
+        Err(error) => Task::done(Message::Refreshed(Box::new(failed_snapshot(error.to_string())))),
+    }
+}
+
+fn failed_snapshot(error: String) -> Snapshot {
+    Snapshot { preferences: None, theme: None, config_path: None, config_error: Some(error.clone()), connection: Connection::Unavailable(error) }
+}
+
+fn read_snapshot() -> Snapshot {
+    let connection = match Endpoint::for_user().and_then(|endpoint| match endpoint.acquire(false)? {
+        Instance::Absent => Ok(Connection::Offline),
+        Instance::Existing => endpoint.send(Command::Status).map(|()| Connection::Connected),
+        Instance::Primary(_) => unreachable!("client-only endpoint"),
+    }) {
+        Ok(status) => status,
+        Err(error) => Connection::Unavailable(error.to_string()),
+    };
+    let mut result = Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection };
+    match Paths::for_user() {
+        Ok(paths) => {
+            result.config_path = Some(paths.preferences().display().to_string());
+            match Preferences::load(&paths) {
+                Ok(prefs) => {
+                    match LauncherTheme::from_preference(&prefs.appearance.theme) {
+                        Ok(theme) => result.theme = Some(theme),
+                        Err(error) => result.config_error = Some(error),
+                    }
+                    result.preferences = Some(prefs);
+                }
+                Err(error) => result.config_error = Some(error.to_string()),
+            }
+        }
+        Err(error) => result.config_error = Some(error.to_string()),
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_page_belongs_to_its_navigation_area() {
+        for area in Area::ALL {
+            for page in area.pages() { assert_eq!(page.area(), area); }
+        }
+    }
+}

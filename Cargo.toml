@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/platform", "crates/launcher", "crates/config"]
+members = ["crates/core", "crates/platform", "crates/launcher", "crates/config", "crates/ipc", "crates/design-system", "crates/manager"]
 default-members = ["crates/launcher"]
 resolver = "3"
 
@@ -9,6 +9,8 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+oml-ipc = { path = "crates/ipc" }
+oml-design-system = { path = "crates/design-system" }
 oml-config = { path = "crates/config" }
 ron = "0.12"
 oml-core = { path = "crates/core" }

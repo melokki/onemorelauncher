@@ -20,7 +20,7 @@ fmt-check:
     cargo fmt --all -- --check
 
 build:
-    cargo build --release -p one-more-launcher
+    cargo build --release -p one-more-launcher -p one-more-launcher-manager
 
 bench:
     cargo run --release -p one-more-launcher -- --metrics
@@ -54,9 +54,19 @@ reload-config:
 bench-hidden:
     cargo run --release -p one-more-launcher -- start --metrics
 
-# Companion Manager commands (available after Batch 8).
+# Companion Manager commands (run just build first).
 settings:
     ./target/release/one-more-launcher settings
 
 marketplace:
     ./target/release/one-more-launcher marketplace
+
+run-manager *args:
+    cargo run -p one-more-launcher-manager -- {{args}}
+
+bench-manager *args:
+    cargo run --release -p one-more-launcher-manager -- {{args}}
+
+# Assert the resident launcher and the on-demand Manager stay independent.
+check-boundaries:
+    cargo test -p one-more-launcher-manager --test boundaries

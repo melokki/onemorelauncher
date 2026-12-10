@@ -24,3 +24,4 @@ image = { workspace = true, features = ["png"] }
 
 [dependencies]
 oml-core.workspace = true
+oml-ipc.workspace = true
