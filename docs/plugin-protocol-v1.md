@@ -118,3 +118,22 @@ Filters are descriptors only in this batch: there is no filter input event or
 selection transport yet. Detail views, provider-specific artwork and session
 reuse are separate future work. Plugins must not rely on presentation metadata
 for critical warnings or mandatory actions until the host renders it.
+
+### Interactive filters and details (Agenda milestone, batch 10B)
+
+`Query.filters` is an optional map of filter IDs to selected option IDs. It is
+omitted when empty. The host offers selection only in a live dedicated Session
+command and only for options from the current validated presentation. Selecting
+an option issues a new query with the original text and settings; no invocation
+context or capability is granted. Selections persist across edits within the
+same worker and clear when that worker is replaced. A plugin must return the
+selected option in its response and should keep IDs stable within its snapshot.
+The host drops selections not acknowledged in a returned presentation. Older
+peers that declare filters must be updated before accepting nonempty filter maps.
+Legacy peers without filters retain the original query encoding.
+
+Click the filter button or press Alt+Down to open the first filter's keyboard
+selection menu. Escape cancels. Rich results with nonempty `preview` also offer
+a host-local View details action; it displays the preview as plain text and
+retains the original authorized plugin action targets. Viewing details does not
+invoke a plugin action or start a new process. Escape returns to the list.

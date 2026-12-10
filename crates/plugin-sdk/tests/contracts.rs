@@ -38,7 +38,7 @@ fn stable_json_shape_and_round_trip() {
     let mut bytes = Vec::new();
     write_frame(&mut bytes, &hello).unwrap();
     assert_eq!(String::from_utf8_lossy(&bytes), "{\"id\":1,\"message\":{\"type\":\"hello\",\"data\":{\"protocol\":1}}}\n");
-    let query = Request { id: 2, message: RequestMessage::Query(Query { text: "a\nb".into(), mode: Some("recipes".into()), limit: 6, context: Some(InvocationContext { cwd: Some("/tmp/project".into()), ..Default::default() }), settings: Default::default() }) };
+    let query = Request { id: 2, message: RequestMessage::Query(Query { text: "a\nb".into(), mode: Some("recipes".into()), limit: 6, context: Some(InvocationContext { cwd: Some("/tmp/project".into()), ..Default::default() }), settings: Default::default(), filters: Default::default() }) };
     write_frame(&mut bytes, &query).unwrap();
     let mut reader = Cursor::new(bytes);
     assert_eq!(read_frame::<Request>(&mut reader).unwrap(), Some(hello));
@@ -66,7 +66,7 @@ fn rejects_invalid_frames_without_unbounded_reads() {
 #[test]
 fn rejects_invalid_context_and_result_batches() {
     use oml_plugin_sdk::protocol::{Action, SearchResult, validate_results};
-    let mut request = Request { id: 1, message: RequestMessage::Query(Query { text: "test".into(), mode: None, limit: 6, context: None, settings: Default::default() }) };
+    let mut request = Request { id: 1, message: RequestMessage::Query(Query { text: "test".into(), mode: None, limit: 6, context: None, settings: Default::default(), filters: Default::default() }) };
     assert!(request.validate().is_ok());
     request.id = 0;
     assert!(request.validate().is_err());
@@ -185,4 +185,19 @@ fn command_validation_rejects_ambiguous_or_unbounded_declarations() {
     invalid.lifecycle = Lifecycle::Background;
     invalid.capabilities.push(Capability::Background);
     assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn filter_selections_round_trip_without_changing_legacy_queries() {
+    let old = r#"{"id":2,"message":{"type":"query","data":{"text":"hi","mode":null,"limit":6,"context":null}}}"#;
+    let mut request: Request = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&request).unwrap(), old);
+    let RequestMessage::Query(query) = &mut request.message else { panic!("expected query"); };
+    query.filters.insert("calendar".into(), "work".into());
+    assert!(request.validate().is_ok());
+    let encoded = serde_json::to_string(&request).unwrap();
+    assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), request);
+    let RequestMessage::Query(query) = &mut request.message else { panic!("expected query"); };
+    query.filters.insert("invalid id".into(), "work".into());
+    assert!(request.validate().is_err());
 }

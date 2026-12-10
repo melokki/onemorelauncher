@@ -7,6 +7,8 @@ pub enum Target {
     Application(PathBuf),
     Plugin { generation: u64, result: String, action: String },
     CopyPath(PathBuf),
+    Filter { generation: u64, id: String, option: String },
+    Details { generation: u64 },
 }
 
 pub struct Palette {
@@ -15,16 +17,38 @@ pub struct Palette {
     pub preview: Option<String>,
     pub choices: Vec<(String, Target)>,
     pub selected: usize,
+    pub kind: PaletteKind,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteKind { Actions, Filter, Details }
 
 impl Palette {
     pub fn application(token: u64, title: String, path: PathBuf) -> Self {
-        Self { token, title, preview: Some(path.display().to_string()), selected: 0,
+        Self { token, title, preview: Some(path.display().to_string()), selected: 0, kind: PaletteKind::Actions,
             choices: vec![("Open application".into(), Target::Application(path.clone())), ("Copy application path".into(), Target::CopyPath(path))] }
     }
     pub fn plugin(token: u64, generation: u64, item: &SearchResult) -> Self {
-        Self { token, title: item.title.clone(), preview: item.preview.clone(), selected: 0,
+        Self { token, title: item.title.clone(), preview: item.preview.clone(), selected: 0, kind: PaletteKind::Actions,
             choices: item.actions.iter().map(|action| (action.label.clone(), Target::Plugin { generation, result: item.id.clone(), action: action.id.clone() })).collect() }
+    }
+    pub fn with_details(mut self, generation: u64) -> Self {
+        if self.preview.as_ref().is_some_and(|value| !value.trim().is_empty()) {
+            self.choices.push(("View details".into(), Target::Details { generation }));
+        }
+        self
+    }
+    pub fn filter(token: u64, generation: u64, filter: &oml_plugin_sdk::presentation::Filter) -> Self {
+        Self { token, title: filter.label.clone(), preview: None, kind: PaletteKind::Filter,
+            selected: filter.options.iter().position(|option| option.id == filter.selected).unwrap_or(0),
+            choices: filter.options.iter().map(|option| (option.label.clone(), Target::Filter {
+                generation, id: filter.id.clone(), option: option.id.clone(),
+            })).collect() }
+    }
+    pub fn show_details(&mut self) {
+        self.kind = PaletteKind::Details;
+        self.choices.retain(|(_, target)| !matches!(target, Target::Details { .. }));
+        self.selected = 0;
     }
     pub fn move_selection(&mut self, delta: i32) {
         self.selected = self.selected.saturating_add_signed(delta as isize).min(self.choices.len().saturating_sub(1));

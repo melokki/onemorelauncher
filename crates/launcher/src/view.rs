@@ -243,11 +243,17 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
             body = body.push(container(heading).height(56).align_y(iced::alignment::Vertical::Center));
         }
         if !list.filters.is_empty() {
-            // Display current filter values only. Selection changes require a
-            // protocol round trip and will be introduced with plugin sessions.
-            let labels = list.filters.iter().filter_map(|filter| filter.options.iter().find(|option| option.id == filter.selected)
-                .map(|option| format!("{}: {}", shorten(&filter.label, 20), shorten(&option.label, 24)))).collect::<Vec<_>>().join("  ·  ");
-            body = body.push(container(text(shorten(&labels, 90)).size(12).color(p.muted)).height(20));
+            let mut controls = iced::widget::Row::new().spacing(6).align_y(Alignment::Center);
+            for filter in &list.filters {
+                if let Some(option) = filter.options.iter().find(|option| option.id == filter.selected) {
+                    let label = format!("{}: {}  ▾", shorten(&filter.label, 16), shorten(&option.label, 22));
+                    controls = controls.push(button(text(label).size(12).color(p.foreground)).padding([4, 8])
+                        .style(move |_, status| p.result(false, status))
+                        .on_press_maybe(state.filters_interactive().then(|| Message::OpenFilter(state.generation(), filter.id.clone()))));
+                }
+            }
+            if state.filters_interactive() { controls = controls.push(hint("alt+down", "Filter", p)); }
+            body = body.push(controls);
         }
         let range = rich_range(list, reply.items.len(), state.selected);
         count = if range.is_empty() { "0 results".into() } else { format!("{}–{} of {}", range.start + 1, range.end, reply.items.len()) };
@@ -303,8 +309,14 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
 
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
     let p = theme.palette;
-    let mut header = column![text("Actions").size(22).color(p.accent_bright), text(shorten(&state.title, 80)).size(16).color(p.foreground)].spacing(4);
-    if let Some(preview) = &state.preview { header = header.push(text(shorten(preview, 180)).size(12).color(p.muted)); }
+    use crate::actions::PaletteKind;
+    let heading = match state.kind { PaletteKind::Actions => "Actions", PaletteKind::Filter => "Choose filter", PaletteKind::Details => "Details" };
+    let mut header = column![text(heading).size(22).color(p.accent_bright), text(shorten(&state.title, 80)).size(16).color(p.foreground)].spacing(4);
+    if let Some(preview) = &state.preview {
+        if state.kind == PaletteKind::Details {
+            header = header.push(iced::widget::scrollable(text(preview.as_str()).size(14).color(p.foreground)).height(170));
+        } else { header = header.push(text(shorten(preview, 180)).size(12).color(p.muted)); }
+    }
     let range = window_layout::action_range(state.choices.len(), state.selected);
     let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
     for index in range.clone() {
@@ -312,7 +324,7 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
         let content = row![text(shorten(&state.choices[index].0, 85)).size(16).color(if selected { p.selection_text } else { p.foreground }).width(Length::Fill), container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25)].align_y(Alignment::Center);
         rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::ACTION_ROW_HEIGHT)).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
     }
-    let footer = footer(p, "Actions", "Run", false, state.choices.len() > 1, id, Message::Escape(id));
+    let footer = footer(p, heading, if state.kind == PaletteKind::Filter { "Select" } else { "Run" }, false, state.choices.len() > 1, id, Message::Escape(id));
     let rows = result_viewport(rows, state.choices.len(), range, window_layout::ACTION_ROW_HEIGHT, p);
     panel(column![header, rows, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }

@@ -13,7 +13,7 @@ use oml_plugin_sdk::{
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
     settings::Values,
 };
-use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
 
 const LIMIT: u16 = 6;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -43,7 +43,7 @@ fn to_query(value: &PluginActivation) -> Query {
     let context = (value.cwd.is_some() || !value.arguments.is_empty()).then(|| InvocationContext {
         cwd: value.cwd.clone(), arguments: value.arguments.clone(),
     });
-    Query { text: value.query.clone(), mode: value.mode.clone(), limit: LIMIT, context, settings: Default::default() }
+    Query { text: value.query.clone(), mode: value.mode.clone(), limit: LIMIT, context, settings: Default::default(), filters: Default::default() }
 }
 
 // A command is resolved on the worker, after package and approval checks.
@@ -80,6 +80,7 @@ struct ActionRequest {
 
 struct QueryRequest {
     value: PluginActivation,
+    filters: BTreeMap<String, String>,
     reply: oneshot::Sender<Result<PluginReply, String>>,
     #[cfg(feature = "dev-tools")]
     queued: std::time::Instant,
@@ -132,9 +133,9 @@ fn await_query(generation: u64, receive: oneshot::Receiver<Result<PluginReply, S
     Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin worker stopped".into())) }, move |result| Message::PluginResults(generation, result))
 }
 
-fn reuse_query(control: &mpsc::SyncSender<WorkerRequest>, value: PluginActivation, generation: u64) -> Task<Message> {
+fn reuse_query(control: &mpsc::SyncSender<WorkerRequest>, value: PluginActivation, generation: u64, filters: BTreeMap<String, String>) -> Task<Message> {
     let (reply, receive) = oneshot::channel();
-    if control.try_send(WorkerRequest::Query(QueryRequest { value, reply,
+    if control.try_send(WorkerRequest::Query(QueryRequest { value, filters, reply,
         #[cfg(feature = "dev-tools")]
         queued: std::time::Instant::now(),
     })).is_err() {
@@ -220,7 +221,7 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
                             if action.reply.send(result).is_err() || failed || !reusable { break; }
                         }
                         WorkerRequest::Query(request) => {
-                            let QueryRequest { value: next, reply,
+                            let QueryRequest { value: next, filters, reply,
                                 #[cfg(feature = "dev-tools")]
                                 queued,
                             } = request;
@@ -234,6 +235,7 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
                                 revalidate_lease(&paths, &manifest, &original_approval, &settings)?;
                                 let mut query = resolve_query(&next, &manifest, &trigger)?;
                                 query.settings = settings.clone();
+                                query.filters = filters;
                                 #[cfg(feature = "dev-tools")]
                                 { timing.authorization_ms = started.elapsed().as_secs_f64() * 1000.0; }
                                 #[cfg(feature = "dev-tools")]
@@ -278,6 +280,7 @@ pub struct PluginSearch {
     pub busy: bool,
     pub rich_view: bool,
     pub search_placeholder: Option<String>,
+    filters: BTreeMap<String, String>,
     generation: u64,
     pending: bool,
     trigger: Trigger,
@@ -289,6 +292,7 @@ pub struct PluginSearch {
 impl PluginSearch {
     fn stop_worker(&mut self) {
         self.reusable = false;
+        self.filters.clear();
         self.cancel.cancel();
         if let Some(control) = self.worker_control.take() {
             // Wake a worker waiting for an action even if its reply is still
@@ -344,7 +348,7 @@ impl PluginSearch {
         self.pending = false;
         if self.reusable && let Some(control) = &self.worker_control {
             self.busy = true;
-            return reuse_query(control, value, self.generation);
+            return reuse_query(control, value, self.generation, self.filters.clone());
         }
         // A non-reusable worker may still be waiting for an action on a
         // superseded result. Wake it before replacing its handle.
@@ -378,6 +382,10 @@ impl PluginSearch {
                 Ok(reply) => {
                     self.rich_view = reply.list.is_some();
                     self.search_placeholder = reply.list.as_ref().and_then(|list| list.search_placeholder.clone());
+                    // Only send selections explicitly changed by the user. Older peers
+                    // may describe filters but do not understand the new query field.
+                    self.filters.retain(|id, option| reply.list.as_ref().is_some_and(|list|
+                        list.filters.iter().any(|filter| &filter.id == id && &filter.selected == option)));
                     self.presentation = Some(reply.presentation.clone());
                     self.reply = Some(reply);
                 },
@@ -388,6 +396,16 @@ impl PluginSearch {
             drop(result);
         }
         self.pump(paths)
+    }
+    pub fn filters_interactive(&self) -> bool { self.reusable && !self.busy && self.active.as_ref().is_some_and(|active| active.command.is_some()) }
+    pub fn select_filter(&mut self, generation: u64, id: &str, option: &str, paths: &Paths) -> Task<Message> {
+        if self.busy || !self.reusable || generation != self.generation { return Task::none(); }
+        let Some(active) = self.active.clone().filter(|value| value.command.is_some()) else { return Task::none(); };
+        let Some(filter) = self.reply.as_ref().and_then(|reply| reply.list.as_ref())
+            .and_then(|list| list.filters.iter().find(|filter| filter.id == id)) else { return Task::none(); };
+        if filter.selected == option || !filter.options.iter().any(|entry| entry.id == option) { return Task::none(); }
+        self.filters.insert(id.to_owned(), option.to_owned());
+        self.set(active, Trigger::Explicit, paths)
     }
     pub fn move_selection(&mut self, delta: i32) {
         let count = self.reply.as_ref().map_or(0, |reply| reply.items.len());
@@ -493,6 +511,28 @@ mod tests {
         state.clear();
         assert!(cancel.is_cancelled());
         assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
+    }
+
+    #[test]
+    fn filter_selection_is_bound_to_current_session_and_valid_option() {
+        use oml_plugin_sdk::presentation::{Filter, FilterOption};
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut reply = empty_reply(&control, true);
+        reply.list.as_mut().unwrap().filters.push(Filter { id: "source".into(), label: "Source".into(), selected: "all".into(),
+            options: vec![FilterOption { id: "all".into(), label: "All".into() }, FilterOption { id: "work".into(), label: "Work".into() }] });
+        let mut state = PluginSearch { active: Some(command_activation()), reusable: true, reply: Some(reply),
+            worker_control: Some(control.clone()), ..Default::default() };
+        let generation = state.generation();
+        let _ = state.select_filter(generation.wrapping_add(1), "source", "work", &paths);
+        let _ = state.select_filter(generation, "source", "invalid", &paths);
+        assert!(inbox.try_recv().is_err());
+        let _ = state.select_filter(generation, "source", "work", &paths);
+        let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected query"); };
+        assert_eq!(request.filters.get("source").map(String::as_str), Some("work"));
+        assert!(state.reply.is_none());
+        state.clear();
+        assert!(state.filters.is_empty());
     }
 
     #[test]

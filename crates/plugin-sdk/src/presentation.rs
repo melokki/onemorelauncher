@@ -101,8 +101,8 @@ pub struct RowPresentation {
     pub accessories: Vec<Accessory>,
 }
 
-/// A description of a single-selection control. This batch does not send
-/// selection changes to the plugin or grant invocation-context access.
+/// A single-selection control for a foreground session. User selections are
+/// sent through Query.filters, not invocation context or settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {

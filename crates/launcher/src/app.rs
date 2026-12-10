@@ -1,5 +1,5 @@
 use crate::activation::{ActivationIndex, Trigger};
-use crate::actions::{Palette, Target};
+use crate::actions::{Palette, PaletteKind, Target};
 use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
 use crate::{plugins::{self, PluginReply, PluginSearch}, view, window_layout};
 use oml_platform::ipc::{Incoming, PluginActivation};
@@ -46,6 +46,8 @@ pub enum Message {
     ActivationLoaded(window::Id, Result<ActivationIndex, String>),
     PluginResults(u64, Result<PluginReply, String>),
     PluginInvokeRow(u64, String),
+    OpenFilter(u64, String),
+    FilterShortcut(window::Id),
     PluginInvoked(u64, Result<Outcome, String>),
     PluginsStopped,
     InitializeDesktop,
@@ -413,7 +415,10 @@ impl App {
         self.palette_token = self.palette_token.wrapping_add(1);
         self.palette = if self.plugins.active.is_some() {
             self.plugins.reply.as_ref().and_then(|reply| reply.items.get(self.plugins.selected))
-                .map(|item| Palette::plugin(self.palette_token, self.plugins.generation(), item))
+                .map(|item| {
+                    let palette = Palette::plugin(self.palette_token, self.plugins.generation(), item);
+                    if self.plugins.rich_view { palette.with_details(self.plugins.generation()) } else { palette }
+                })
         } else {
             self.search.selected().map(|entry| Palette::application(self.palette_token, entry.name.clone(), entry.path.clone()))
         };
@@ -422,8 +427,17 @@ impl App {
 
     fn choose_action(&mut self, token: u64, index: usize) -> Task<Message> {
         let Some(target) = self.palette.as_ref().and_then(|palette| palette.target(token, index)) else { return Task::none(); };
+        if let Target::Details { generation } = &target {
+            if *generation == self.plugins.generation() && let Some(palette) = &mut self.palette {
+                self.palette_token = self.palette_token.wrapping_add(1);
+                palette.token = self.palette_token;
+                palette.show_details();
+            }
+            return Task::none();
+        }
         self.palette = None;
         let effect = match target {
+            Target::Filter { generation, id, option } => self.plugins.select_filter(generation, &id, &option, &self.paths),
             Target::Application(path) if self.plugins.active.is_none() && self.has_application(&path) => self.launch_path(path),
             Target::CopyPath(path) if self.plugins.active.is_none() && self.has_application(&path) => {
                 if let Some(value) = path.to_str() { self.notice = Some(Notice::Info("Copy path requested".into())); iced::clipboard::write(value.to_owned()) }
@@ -433,6 +447,16 @@ impl App {
             _ => Task::none(),
         };
         Task::batch([effect, operation::focus(Id::new(SEARCH_ID))])
+    }
+
+    fn open_filter(&mut self, generation: u64, id: &str) -> Task<Message> {
+        if self.palette.is_some() || !self.plugins.filters_interactive() || self.command_view.is_none() || generation != self.plugins.generation() { return Task::none(); }
+        if let Some(filter) = self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref())
+            .and_then(|list| list.filters.iter().find(|filter| filter.id == id)) {
+            self.palette_token = self.palette_token.wrapping_add(1);
+            self.palette = Some(Palette::filter(self.palette_token, generation, filter));
+        }
+        Task::none()
     }
 
     fn has_application(&self, path: &std::path::Path) -> bool {
@@ -470,7 +494,7 @@ impl App {
         let rich = self.plugins.active.is_some() && self.plugins.rich_view;
         let width = if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
         let height = if let Some(palette) = &self.palette {
-            window_layout::actions(palette.choices.len(), palette.preview.is_some())
+            if palette.kind == PaletteKind::Details { window_layout::RICH_HEIGHT } else { window_layout::actions(palette.choices.len(), palette.preview.is_some()) }
         } else if rich {
             if self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) {
                 window_layout::STATUS_HEIGHT
@@ -937,6 +961,12 @@ impl App {
                 }
                 self.plugins.results(generation, result, &self.paths)
             },
+            Message::OpenFilter(generation, id) if matches!(self.window, WindowState::Visible(_)) => self.open_filter(generation, &id),
+            Message::FilterShortcut(id) if self.is_visible(id) => {
+                let filter = self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref())
+                    .and_then(|list| list.filters.first()).map(|filter| filter.id.clone());
+                if let Some(filter) = filter { self.open_filter(self.plugins.generation(), &filter) } else { Task::none() }
+            }
             Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.plugins.invoke(Some((generation, id))),
             Message::PluginInvoked(generation, result) => {
                 let (current, task) = self.plugins.action_finished(generation, result.is_ok(), &self.paths);
@@ -990,6 +1020,7 @@ impl App {
                 Task::none()
             }
             Message::Scroll(id, delta) if self.is_visible(id) => {
+                if self.palette.as_ref().is_some_and(|palette| palette.kind == PaletteKind::Details) { return Task::none(); }
                 let rows = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => {
                         self.scroll_pixels = 0.0;
@@ -1074,6 +1105,7 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
         Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
         Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Message::Scroll(id, delta)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::FilterShortcut(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::ToggleActions(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, repeat, .. }) if modifiers.is_empty() => {
             match key {

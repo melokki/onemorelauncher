@@ -22,7 +22,7 @@ impl Fixture {
     }
 }
 impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
-fn query(text: &str) -> Query { Query { text: text.into(), mode: None, limit: 6, context: None, settings: Default::default() } }
+fn query(text: &str) -> Query { Query { text: text.into(), mode: None, limit: 6, context: None, settings: Default::default(), filters: Default::default() } }
 fn invocation(id: u64) -> Invocation { Invocation { query_id: id, result_id: "answer".into(), action_id: "copy".into() } }
 const NORMAL: Duration = Duration::from_secs(3);
 
