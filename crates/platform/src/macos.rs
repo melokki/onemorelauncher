@@ -1,58 +1,79 @@
-use crate::Command;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use std::sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}};
+use std::{collections::HashMap, sync::{Arc, Mutex}};
 
-/// Must be constructed and retained on the GUI thread. No polling worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyTarget {
+    Launcher,
+    Plugin { plugin: String, command: String },
+}
+
+type Routes = HashMap<u32, (HotkeyTarget, bool)>;
+
+/// GUI-thread owner of the native registrations. Callback never holds the
+/// route lock while dispatching, and repeated press events are suppressed.
 pub struct Hotkey {
     manager: GlobalHotKeyManager,
-    key: Option<HotKey>,
+    keys: Vec<HotKey>,
     shortcut: Option<String>,
-    registered: Arc<AtomicBool>,
-    active: Arc<AtomicU32>,
-    down: Arc<AtomicBool>,
+    routes: Arc<Mutex<Routes>>,
 }
 
 impl Hotkey {
-    pub fn new(
-        dispatch: impl Fn(Command) + Send + Sync + 'static,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(dispatch: impl Fn(HotkeyTarget) + Send + Sync + 'static) -> Result<Self, Box<dyn std::error::Error>> {
         let manager = GlobalHotKeyManager::new()?;
-        let active = Arc::new(AtomicU32::new(0));
-        let registered = Arc::new(AtomicBool::new(false));
-        let event_registered = Arc::clone(&registered);
-        let down = Arc::new(AtomicBool::new(false));
-        let event_id = Arc::clone(&active);
-        let event_down = Arc::clone(&down);
+        let routes: Arc<Mutex<Routes>> = Arc::new(Mutex::new(HashMap::new()));
+        let event_routes = Arc::clone(&routes);
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            if !event_registered.load(Ordering::Acquire) || event.id != event_id.load(Ordering::Acquire) { return; }
-            match event.state {
-                HotKeyState::Pressed if !event_down.swap(true, Ordering::Relaxed) => dispatch(Command::Toggle),
-                HotKeyState::Released => event_down.store(false, Ordering::Relaxed),
-                _ => {}
-            }
+            let target = event_routes.lock().ok().and_then(|mut routes| {
+                let (target, down) = routes.get_mut(&event.id)?;
+                match event.state {
+                    HotKeyState::Pressed if !*down => { *down = true; Some(target.clone()) }
+                    HotKeyState::Released => { *down = false; None }
+                    _ => None,
+                }
+            });
+            if let Some(target) = target { dispatch(target); }
         }));
-        Ok(Self { manager, key: None, shortcut: None, active, down, registered })
+        Ok(Self { manager, keys: Vec::new(), shortcut: None, routes })
     }
 
     pub fn shortcut(&self) -> Option<&str> { self.shortcut.as_deref() }
 
-    /// Register the replacement before releasing the working shortcut.
-    pub fn replace(&mut self, shortcut: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let next = parse(shortcut)?;
-        if Some(next) == self.key { self.shortcut = Some(shortcut.to_owned()); return Ok(()); }
-        self.manager.register(next)?;
-        if let Some(previous) = self.key
-            && let Err(error) = self.manager.unregister(previous) {
-            if let Err(cleanup) = self.manager.unregister(next) {
-                eprintln!("Could not release unused replacement shortcut: {cleanup}");
+    /// Validate the complete set and reserve new combinations before releasing
+    /// old ones. Reassigning an already registered combination needs no OS call.
+    pub fn replace_all(&mut self, launcher: &str, plugins: &[(String, HotkeyTarget)]) -> Result<(), Box<dyn std::error::Error>> {
+        let mut next = vec![(parse(launcher)?, HotkeyTarget::Launcher)];
+        for (shortcut, target) in plugins { next.push((parse(shortcut)?, target.clone())); }
+        let mut ids = std::collections::HashSet::new();
+        if next.iter().any(|(key, _)| !ids.insert(key.id())) { return Err("Duplicate global shortcut combination".into()); }
+        let mut added = Vec::new();
+        for (key, _) in &next {
+            if self.keys.contains(key) { continue; }
+            if let Err(error) = self.manager.register(*key) {
+                for added_key in added { if let Err(e) = self.manager.unregister(added_key) { eprintln!("Shortcut rollback failed: {e}"); } }
+                return Err(error.into());
             }
-            return Err(error.into());
+            added.push(*key);
         }
-        self.down.store(false, Ordering::Relaxed);
-        self.active.store(next.id(), Ordering::Release);
-        self.registered.store(true, Ordering::Release);
-        self.key = Some(next);
-        self.shortcut = Some(shortcut.to_owned());
+        let mut removed = Vec::new();
+        for key in &self.keys {
+            if ids.contains(&key.id()) { continue; }
+            if let Err(error) = self.manager.unregister(*key) {
+                for removed_key in removed { if let Err(e) = self.manager.register(removed_key) { eprintln!("Shortcut rollback failed: {e}"); } }
+                for added_key in added { if let Err(e) = self.manager.unregister(added_key) { eprintln!("Shortcut rollback failed: {e}"); } }
+                return Err(error.into());
+            }
+            removed.push(*key);
+        }
+        // Only publish routes after the native operations succeed.
+        let mut routes = self.routes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let new_routes = next.iter().map(|(key, target)| {
+            let down = routes.get(&key.id()).is_some_and(|(_, down)| *down);
+            (key.id(), (target.clone(), down))
+        }).collect();
+        *routes = new_routes;
+        self.keys = next.into_iter().map(|(key, _)| key).collect();
+        self.shortcut = Some(launcher.to_owned());
         Ok(())
     }
 }
@@ -70,6 +91,7 @@ mod tests {
     #[test]
     fn shortcuts_require_a_non_shift_modifier_and_valid_key() {
         assert!(parse("ctrl+shift+space").is_ok());
+        assert!(parse("ctrl+super+c").is_ok());
         assert!(parse("space").is_err());
         assert!(parse("shift+a").is_err());
         assert!(parse("ctrl+not-a-key").is_err());

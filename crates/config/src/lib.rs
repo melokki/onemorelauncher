@@ -69,9 +69,32 @@ impl Default for Appearance {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Shortcuts { pub toggle_launcher: String }
+pub struct Shortcuts {
+    pub toggle_launcher: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_commands: Vec<CommandShortcut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandShortcut {
+    pub plugin: String,
+    pub command: String,
+    pub shortcut: String,
+}
+
+impl Shortcuts {
+    pub fn command(&self, plugin: &str, command: &str) -> Option<&str> {
+        self.plugin_commands.iter().find(|entry| entry.plugin == plugin && entry.command == command).map(|entry| entry.shortcut.as_str())
+    }
+
+    pub fn set_command(&mut self, plugin: String, command: String, shortcut: Option<String>) {
+        self.plugin_commands.retain(|entry| entry.plugin != plugin || entry.command != command);
+        if let Some(shortcut) = shortcut { self.plugin_commands.push(CommandShortcut { plugin, command, shortcut }); }
+    }
+}
 impl Default for Shortcuts {
-    fn default() -> Self { Self { toggle_launcher: "ctrl+shift+space".into() } }
+    fn default() -> Self { Self { toggle_launcher: "ctrl+shift+space".into(), plugin_commands: Vec::new() } }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +115,16 @@ impl Preferences {
         if shortcut.trim().is_empty() || shortcut.len() > 128 || shortcut.chars().any(char::is_control) {
             return Err(io::Error::other("invalid activation shortcut"));
         }
+        let mut targets = std::collections::HashSet::new();
+        let valid_id = |id: &str| !id.is_empty() && id.len() <= 128 && id.split('.').all(|segment| {
+            !segment.is_empty() && segment.as_bytes()[0].is_ascii_lowercase()
+                && segment.as_bytes()[segment.len() - 1].is_ascii_alphanumeric()
+                && segment.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if self.shortcuts.plugin_commands.len() > 64 || self.shortcuts.plugin_commands.iter().any(|entry| {
+            !valid_id(&entry.plugin) || !valid_id(&entry.command) || !targets.insert((&entry.plugin, &entry.command))
+                || entry.shortcut.trim().is_empty() || entry.shortcut.len() > 128 || entry.shortcut.chars().any(char::is_control)
+        }) { return Err(io::Error::other("invalid or duplicate plugin command shortcut")); }
         Ok(())
     }
 
@@ -214,6 +247,32 @@ mod tests {
         fn paths(&self) -> Paths { Paths { config: self.0.join("config"), state: self.0.join("state") } }
     }
     impl Drop for Temp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn plugin_shortcuts_round_trip_without_changing_launcher_binding() {
+        let temp = Temp::new();
+        let paths = temp.paths();
+        let mut prefs = Preferences::initialize(&paths).unwrap();
+        let main = prefs.shortcuts.toggle_launcher.clone();
+        prefs.shortcuts.set_command("org.example.fixture".into(), "schedule".into(), Some("ctrl+super+c".into()));
+        prefs.save(&paths).unwrap();
+        let mut loaded = Preferences::load(&paths).unwrap();
+        assert_eq!(loaded.shortcuts.toggle_launcher, main);
+        assert_eq!(loaded.shortcuts.command("org.example.fixture", "schedule"), Some("ctrl+super+c"));
+        loaded.shortcuts.set_command("org.example.fixture".into(), "schedule".into(), None);
+        assert!(loaded.shortcuts.plugin_commands.is_empty());
+    }
+
+    #[test]
+    fn duplicate_targets_and_invalid_bindings_are_rejected() {
+        let mut prefs = Preferences::default();
+        let entry = CommandShortcut { plugin: "org.example.fixture".into(), command: "schedule".into(), shortcut: "ctrl+super+c".into() };
+        prefs.shortcuts.plugin_commands = vec![entry.clone(), entry];
+        assert!(prefs.validate().is_err());
+        let _ = prefs.shortcuts.plugin_commands.pop();
+        prefs.shortcuts.plugin_commands[0].command = "../invalid".into();
+        assert!(prefs.validate().is_err());
+    }
 
     #[test]
     fn defaults_round_trip_and_existing_config_is_retained() {

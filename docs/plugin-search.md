@@ -126,8 +126,9 @@ its current manifest are checked on the worker before a process is started.
 Unknown/removed commands, invalid declarations and disabled plugins fail closed.
 The current result view shows the explicit plugin query and command ID; editing
 that query retains the command, and a plugin Navigate outcome replaces it with
-the requested mode. Dedicated views, command search and global shortcut
-registration are not implemented yet. Existing Calculator activation is unchanged.
+the requested mode. Dedicated views and command search are not implemented yet.
+Global shortcut registration is supported on macOS (see below). Existing
+Calculator activation is unchanged.
 
 The optional development fixture now declares `schedule`. Build and install it
 using the existing fixture instructions (or use an isolated test configuration),
@@ -136,3 +137,57 @@ query text. Try an unknown command ID and verify the error; disable the fixture
 and verify the command is rejected. No calendar data or Agenda binary is required.
 Use `just test-sdk`, `cargo test -p oml-ipc`, `cargo test -p one-more-launcher`,
 and `just test-runtime` for regression coverage.
+
+
+## Global command shortcuts (macOS)
+
+Installed, enabled extensions can expose commands with `global_shortcut: true`.
+Assign or clear a binding in Preferences > Shortcuts or in the extension's
+Shortcuts section. Press a modified key to record it; Escape or loss of Manager
+focus cancels recording. Recording an extension shortcut applies it immediately
+through the existing host preferences transaction. OS conflicts or duplicate
+active combinations reject the change, leaving the previous configuration
+intact on ordinary registration failure. If a rollback of native registration
+itself fails, restart the launcher to reconcile native state.
+
+The host stores assignments in `shortcuts.plugin_commands` in config.ron, keyed
+by plugin ID and command ID. The default list is empty; extensions cannot claim
+a combination automatically. The launcher owns the registrations and inspects
+approved manifests without executing them. Native registration is refreshed at
+startup, configuration reload and Manager-managed enable/disable, update,
+rollback and removal. Disabling retains saved bindings but removes active
+registrations on a successful reload. Uninstall removes assignments; a failed
+cleanup or reload is reported. External package edits need a configuration
+reload; shortcut activation independently checks current package eligibility.
+An unavailable command is not registered, even if an old assignment remains
+in config.ron. Startup registration conflicts leave the main shortcut available
+if its registration succeeded; resolve conflicting assignments and reload.
+`--hotkey` and `--no-hotkey` bypass plugin shortcut registration.
+
+Pressing an assigned shortcut opens the command without search text, or dismisses
+its current view if already active. The main toggle returns from a command to
+application search. This still uses the existing plugin results renderer; a
+full dedicated agenda view is a later milestone. Linux uses desktop-managed
+bindings to `oml open --plugin ID --command COMMAND` (open/focus, not toggle).
+
+### Manual smoke test using the development fixture
+
+1. Run `just build-plugin-fixture` from the main repository. Stage a separate
+   local package directory containing `examples/plugin-fixture/plugin.ron` and
+   `target/debug/oml-runtime-test-peer` renamed to `peer` (executable, mode 700).
+   Use Manager > Extensions > local package installation to inspect, install
+   and explicitly enable this trusted development fixture. Do not overwrite
+   approval files or an existing package. If already installed, update the local
+   test package safely before re-enabling it.
+2. Open Preferences > Shortcuts and assign an unused combination to Open fixture.
+   If Raycast owns Control+Command+C, remove that binding from Raycast first or
+   choose another combination. Try the shortcut outside Manager: the result
+   should read `Fixture schedule`. Press it again to dismiss. With the fixture
+   open, press the normal launcher shortcut to return to application search.
+3. Try a duplicate/unavailable binding. If another application intercepts the
+   key before the recorder receives it, cancel recording and free that key in
+   the other application. Confirm the previous binding still works.
+4. Disable the fixture, confirm its binding no longer activates it, and enable
+   again to check restoration. Clear the binding or uninstall the fixture.
+5. Restart the launcher and confirm persisted bindings restore. Run the existing
+   test suite, including `just test-plugin-settings` and `just check-dev`.

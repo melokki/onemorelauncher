@@ -43,3 +43,32 @@ fn settings_persist_separately_and_reject_stale_or_invalid_writes() {
     assert!(save_settings(&paths, manifest, &initial, &changed).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "corrupt");
 }
+
+#[test]
+fn shortcut_requires_current_approval_and_opt_in() {
+    use oml_plugin_config::{approvals::Approvals, shortcut_eligible};
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let temp = Temp(std::env::temp_dir().join(format!("oml-shortcut-{}-{nonce}", std::process::id())));
+    let paths = Paths { config: temp.0.join("config"), state: temp.0.join("state") };
+    oml_config::private_directory(&paths.config).unwrap();
+    let id = "org.example.fixture";
+    let dir = paths.config.join("plugins").join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.ron"), include_bytes!("../../../examples/plugin-fixture/plugin.ron")).unwrap();
+    fs::write(dir.join("peer"), "not a program").unwrap();
+    fs::set_permissions(dir.join("peer"), fs::Permissions::from_mode(0o700)).unwrap();
+    let package = Package::load(&paths.config.join("plugins"), id).unwrap();
+    let manifest = package.manifest();
+    assert!(!shortcut_eligible(&paths, id, "schedule"));
+    let mut approvals = Approvals::load(&paths).unwrap();
+    approvals.enable(&paths, manifest).unwrap();
+    assert!(shortcut_eligible(&paths, id, "schedule"));
+    assert!(!shortcut_eligible(&paths, id, "missing"));
+    let mut changed = manifest.clone();
+    changed.commands[0].global_shortcut = false;
+    fs::write(dir.join("plugin.ron"), oml_config::encode(&changed).unwrap()).unwrap();
+    assert!(!shortcut_eligible(&paths, id, "schedule"));
+    fs::write(dir.join("plugin.ron"), oml_config::encode(manifest).unwrap()).unwrap();
+    approvals.revoke(&paths, id).unwrap();
+    assert!(!shortcut_eligible(&paths, id, "schedule"));
+}

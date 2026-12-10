@@ -106,3 +106,14 @@ pub fn save_settings(paths: &Paths, expected_manifest: &Manifest, expected: &Val
     oml_config::private_directory(&paths.config)?;
     write_atomic(&settings_path(paths, &expected_manifest.id)?, &data)
 }
+
+/// Check a host shortcut against the currently installed and approved package.
+/// No executable is started by this inspection.
+pub fn shortcut_eligible(paths: &oml_config::Paths, plugin: &str, command: &str) -> bool {
+    let Ok(package) = Package::load(&paths.config.join("plugins"), plugin) else { return false; };
+    let manifest = package.manifest();
+    manifest.lifecycle != oml_plugin_sdk::manifest::Lifecycle::Background
+        && manifest.activation.contains(&oml_plugin_sdk::manifest::Activation::Explicit)
+        && manifest.command(command).is_some_and(|command| command.global_shortcut)
+        && approvals::Approvals::load(paths).is_ok_and(|approvals| approvals.capabilities(manifest).is_some())
+}

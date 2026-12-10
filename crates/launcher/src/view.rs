@@ -92,6 +92,15 @@ fn shorten(value: &str, limit: usize) -> String {
     if chars.next().is_some() { format!("{prefix}…") } else { prefix }
 }
 
+/// A direct command starts with a neutral opening state, not the app list.
+pub fn opening_command(theme: &LauncherTheme, id: iced::window::Id) -> Element<'_, Message> {
+    let p = theme.palette;
+    panel(column![status("Opening extension…", "Preparing the requested command.", false, p),
+        container(text("")).height(Length::Fill),
+        container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()),
+        footer(p, "", "Open", false, false, id, Message::Command(Command::Close))], p)
+}
+
 pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>) -> Element<'a, Message> {
     let p = theme.palette;
     let field = text_input("Search extension…", query).id(Id::new(SEARCH_ID))

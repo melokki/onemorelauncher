@@ -88,6 +88,7 @@ pub enum Message {
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh, ReloadConfiguration,
     Refreshed(Box<Snapshot>), IpcFailed(String),
     Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
+    RecordPluginShortcut(String, String), ClearPluginShortcut(String, String),
     RecordShortcut, RecordedKey(iced::keyboard::Key, iced::keyboard::Modifiers), CancelShortcutRecording, ResetShortcut,
     ConfirmReset, CancelReset, ResetHistory,
     StartLauncher, StartOnboarding, OnboardingNext, OnboardingBack, FinishOnboarding,
@@ -151,6 +152,7 @@ pub struct App {
     pub saving: bool,
     pub shortcut_input: String,
     pub recording_shortcut: bool,
+    pub recording_plugin: Option<(String, String)>,
     pub theme_input: String,
     pub confirm_reset: bool,
     pub notice: Option<Result<String, String>>,
@@ -220,7 +222,7 @@ impl App {
             #[cfg(feature = "dev-tools")] gallery: Default::default(),
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
-            refreshing: true, last_snapshot_at: None, saving: false, shortcut_input: String::new(), recording_shortcut: false, theme_input: String::new(),
+            refreshing: true, last_snapshot_at: None, saving: false, shortcut_input: String::new(), recording_shortcut: false, recording_plugin: None, theme_input: String::new(),
             confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, start_launcher, finishing_onboarding: false, ipc_error: None, id,
         };
         if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
@@ -488,6 +490,7 @@ impl App {
             }
             Message::Navigate(page) => {
                 self.recording_shortcut = false;
+                self.recording_plugin = None;
                 #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
                 if self.page == Page::PluginDetail && page != Page::PluginDetail { self.reset_plugin_draft(); }
@@ -496,6 +499,7 @@ impl App {
             }
             Message::Activate(page) => {
                 self.recording_shortcut = false;
+                self.recording_plugin = None;
                 #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
                 self.confirm_plugin_defaults = false;
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
@@ -570,17 +574,36 @@ impl App {
             }
             Message::Edit(edit) => return self.edit(edit),
             Message::RecordShortcut if self.shortcut_editable() && self.page == Page::Shortcuts && self.onboarding.is_none() => {
+                self.recording_plugin = None;
                 self.recording_shortcut = true;
                 self.notice = None;
             }
-            Message::CancelShortcutRecording => self.recording_shortcut = false,
+            Message::RecordPluginShortcut(plugin, command) if self.shortcut_editable() && self.onboarding.is_none()
+                && matches!(self.page, Page::Shortcuts | Page::PluginDetail) => {
+                if self.snapshot.plugins.as_ref().is_ok_and(|entries| entries.iter().any(|entry| entry.id == plugin
+                    && entry.enabled == Ok(true) && entry.manifest.as_ref().is_ok_and(|manifest| manifest.command(&command).is_some_and(|c| c.global_shortcut)))) {
+                    self.recording_plugin = Some((plugin, command));
+                    self.recording_shortcut = true;
+                    self.notice = None;
+                }
+            }
+            Message::ClearPluginShortcut(plugin, command) if self.shortcut_editable() && !self.recording_shortcut
+                && matches!(self.page, Page::Shortcuts | Page::PluginDetail) => {
+                return self.edit(Edit::PluginShortcut(plugin, command, None));
+            }
+            Message::CancelShortcutRecording => { self.recording_shortcut = false; self.recording_plugin = None; },
             Message::RecordedKey(key, modifiers) if self.recording_shortcut => {
                 use iced::keyboard::{Key, key::Named};
                 if key == Key::Named(Named::Escape) && modifiers.is_empty() {
                     self.recording_shortcut = false;
+                    self.recording_plugin = None;
                 } else if let Some(value) = recorded_shortcut(&key, modifiers) {
                     self.recording_shortcut = false;
-                    if self.shortcut_editable() { self.shortcut_input = value; }
+                    let target = self.recording_plugin.take();
+                    if self.shortcut_editable() {
+                        if let Some((plugin, command)) = target { return self.edit(Edit::PluginShortcut(plugin, command, Some(value))); }
+                        self.shortcut_input = value;
+                    }
                 }
             }
             Message::ResetShortcut if self.shortcut_editable() && self.page == Page::Shortcuts => {
@@ -707,6 +730,7 @@ impl App {
 
     fn install_snapshot(&mut self, snapshot: Snapshot) {
         self.recording_shortcut = false;
+        self.recording_plugin = None;
         if let Some(theme) = &snapshot.theme {
             // Custom theme files may change without changing their name.
             if palette_key(theme.palette) != palette_key(self.theme.palette) { self.artwork = Default::default(); }
@@ -973,6 +997,7 @@ mod shortcut_recording_tests {
     #[test]
     fn records_only_supported_modified_keys() {
         assert_eq!(recorded_shortcut(&Key::Named(Named::Space), Modifiers::CTRL | Modifiers::SHIFT).as_deref(), Some("ctrl+shift+space"));
+        assert_eq!(recorded_shortcut(&Key::Character("c".into()), Modifiers::CTRL | Modifiers::LOGO).as_deref(), Some("ctrl+super+c"));
         assert!(recorded_shortcut(&Key::Named(Named::Space), Modifiers::SHIFT).is_none());
         assert!(recorded_shortcut(&Key::Named(Named::Escape), Modifiers::CTRL).is_none());
         assert_eq!(recorded_shortcut(&Key::Character("K".into()), Modifiers::ALT | Modifiers::SHIFT).as_deref(), Some("alt+shift+k"));

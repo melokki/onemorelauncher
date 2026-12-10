@@ -41,6 +41,8 @@ const SCAN_TTL: Duration = Duration::from_secs(30);
 pub enum Message {
     Command(Command),
     PluginOpen(PluginActivation),
+    #[cfg(target_os = "macos")]
+    PluginShortcut(String, String),
     ActivationLoaded(window::Id, Result<ActivationIndex, String>),
     PluginResults(u64, Result<PluginReply, String>),
     PluginInvokeRow(u64, String),
@@ -89,6 +91,7 @@ struct App {
     activation_index: ActivationIndex,
     activation_scanning: bool,
     pending_activation: Option<PluginActivation>,
+    command_view: Option<(String, String)>,
     quitting: bool,
     paths: Paths,
     preferences: Preferences,
@@ -226,10 +229,14 @@ impl App {
             // Initialize on Iced's GUI thread and retain the manager in App.
             // Callback sends into the bounded command queue, never into UI state.
             let sender = std::sync::Mutex::new(sender);
-            match oml_platform::Hotkey::new(move |command| {
+            match oml_platform::Hotkey::new(move |target| {
+                let message = match target {
+                    oml_platform::HotkeyTarget::Launcher => Message::Command(Command::Toggle),
+                    oml_platform::HotkeyTarget::Plugin { plugin, command } => Message::PluginShortcut(plugin, command),
+                };
                 match sender.lock() {
                     Ok(mut sender) => {
-                        if sender.try_send(Message::Command(command)).is_err() {
+                        if sender.try_send(message).is_err() {
                             eprintln!("Hotkey command queue unavailable");
                         }
                     }
@@ -237,9 +244,12 @@ impl App {
                 }
             }) {
                 Ok(mut manager) => {
-                    match manager.replace(shortcut) {
+                    match manager.replace_all(shortcut, &[]) {
                         Ok(()) => println!("Global shortcut: {shortcut}"),
                         Err(error) => eprintln!("Cannot register {shortcut}: {error}. Choose another shortcut in Manager."),
+                    }
+                    if !hotkey_override && let Err(error) = manager.replace_all(shortcut, &plugin_shortcuts(&paths, &preferences)) {
+                        eprintln!("Plugin shortcut registration failed: {error}. Main shortcut retained if available.");
                     }
                     Some(manager)
                 }
@@ -267,6 +277,7 @@ impl App {
             activation_index: ActivationIndex::default(),
             activation_scanning: false,
             pending_activation: None,
+            command_view: None,
             quitting: false,
             paths,
             preferences,
@@ -361,6 +372,7 @@ impl App {
         self.plugins.clear();
         self.activation_index = ActivationIndex::default();
         self.pending_activation = None;
+        self.command_view = None;
         self.reconcile()
     }
 
@@ -531,12 +543,23 @@ impl App {
                 Some(tray::create(self.active_shortcut()).map_err(|error| error.to_string())?)
             } else { None };
             #[cfg(target_os = "macos")]
-            if prefs.shortcuts != self.preferences.shortcuts {
-                if self.hotkey_override {
+            {
+                if self.hotkey_override && prefs.shortcuts != self.preferences.shortcuts {
                     return Err("restart without --hotkey/--no-hotkey before editing shortcuts".into());
                 }
-                self.hotkey.as_mut().ok_or("no active native shortcut; restart with a valid shortcut")?
-                    .replace(&prefs.shortcuts.toggle_launcher).map_err(|error| error.to_string())?;
+                if !self.hotkey_override {
+                    for entry in &prefs.shortcuts.plugin_commands {
+                        if self.preferences.shortcuts.command(&entry.plugin, &entry.command) != Some(entry.shortcut.as_str())
+                            && !oml_plugin_config::shortcut_eligible(&self.paths, &entry.plugin, &entry.command) {
+                            return Err("Plugin command is not eligible for a global shortcut".into());
+                        }
+                    }
+                    if let Some(manager) = &mut self.hotkey {
+                        manager.replace_all(&prefs.shortcuts.toggle_launcher, &plugin_shortcuts(&self.paths, &prefs)).map_err(|error| error.to_string())?;
+                    } else if prefs.shortcuts != self.preferences.shortcuts {
+                        return Err("native shortcut manager unavailable; restart launcher".into());
+                    }
+                }
             }
             if !prefs.general.show_tray_icon { self.tray = None; }
             if let Some(new_tray) = new_tray { self.tray = Some(new_tray); }
@@ -688,7 +711,19 @@ impl App {
             }
             Message::Command(Command::Close) => self.dismiss(),
             Message::Command(Command::Toggle) => {
-                if self.wants_window { self.dismiss() } else {
+                if self.wants_window && self.command_view.is_some() {
+                    self.command_view = None;
+                    self.pending_activation = None;
+                    self.palette = None;
+                    self.plugins.clear();
+                    self.search.reset();
+                    self.scroll_pixels = 0.0;
+                    self.notice = None;
+                    if let WindowState::Visible(id) = self.window {
+                        return Task::batch([window::gain_focus(id), operation::focus(Id::new(SEARCH_ID))]);
+                    }
+                    self.reconcile()
+                } else if self.wants_window { self.dismiss() } else {
                     self.wants_window = true;
                     self.reconcile()
                 }
@@ -773,6 +808,7 @@ impl App {
                     WindowState::Opening(current) | WindowState::Visible(current) if id == current => {
                         self.window = WindowState::Hidden;
                         self.wants_window = false;
+                        self.command_view = None;
                         self.open_requested_at = None;
                         self.focus_requested_at = None;
                     }
@@ -811,8 +847,10 @@ impl App {
                     #[cfg(feature = "dev-tools")]
                     oml_platform::ipc::record_developer_metrics(|snapshot| snapshot.last_filter_ms = Some(elapsed));
                 }
-                if let Some((value, trigger)) = activation { self.plugins.set(value, trigger, &self.paths) }
-                else { self.plugins.clear(); Task::none() }
+                if let Some((value, trigger)) = activation {
+                    if self.command_view.as_ref().is_some_and(|(plugin, _)| plugin != &value.plugin) { self.command_view = None; }
+                    self.plugins.set(value, trigger, &self.paths)
+                } else { self.command_view = None; self.plugins.clear(); Task::none() }
             }
             Message::ActivationLoaded(id, result) => {
                 self.activation_scanning = false;
@@ -832,7 +870,20 @@ impl App {
                 { return self.plugins.set(value, trigger, &self.paths); }
                 Task::none()
             }
+            #[cfg(target_os = "macos")]
+            Message::PluginShortcut(plugin, command) => {
+                // Recheck approval and the current manifest on every activation.
+                if self.preferences.shortcuts.command(&plugin, &command).is_none() { return Task::none(); }
+                if !oml_plugin_config::shortcut_eligible(&self.paths, &plugin, &command) {
+                    let _ = self.reload_preferences();
+                    return Task::none();
+                }
+                let target = (plugin.clone(), command.clone());
+                if self.wants_window && self.command_view.as_ref() == Some(&target) { return self.dismiss(); }
+                self.update_inner(Message::PluginOpen(PluginActivation { plugin, command: Some(command), mode: None, query: String::new(), cwd: None, arguments: Default::default() }))
+            }
             Message::PluginOpen(value) => {
+                self.command_view = value.command.as_ref().map(|command| (value.plugin.clone(), command.clone()));
                 self.palette = None;
                 self.wants_window = true;
                 if let WindowState::Visible(id) = self.window {
@@ -966,6 +1017,9 @@ impl App {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if self.command_view.is_some() && self.pending_activation.is_some() && self.window == WindowState::Opening(id) {
+            return view::opening_command(&self.theme, id);
+        }
         if let Some(palette) = &self.palette { return view::actions(palette, &self.theme, id); }
         if let Some(active) = &self.plugins.active {
             return view::plugin_search(self.search.query(), &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin));
@@ -1023,4 +1077,10 @@ fn background<T: Send + 'static>(
         }
         Err(error) => Task::done(message(Err(error.to_string()))),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn plugin_shortcuts(paths: &Paths, prefs: &Preferences) -> Vec<(String, oml_platform::HotkeyTarget)> {
+    prefs.shortcuts.plugin_commands.iter().filter(|entry| oml_plugin_config::shortcut_eligible(paths, &entry.plugin, &entry.command))
+        .map(|entry| (entry.shortcut.clone(), oml_platform::HotkeyTarget::Plugin { plugin: entry.plugin.clone(), command: entry.command.clone() })).collect()
 }

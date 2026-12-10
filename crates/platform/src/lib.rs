@@ -7,7 +7,7 @@ pub mod tray;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::Hotkey;
+pub use macos::{Hotkey, HotkeyTarget};
 #[cfg(target_os = "macos")]
 pub mod window_shape;
 

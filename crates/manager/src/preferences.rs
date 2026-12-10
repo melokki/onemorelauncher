@@ -11,6 +11,7 @@ pub enum Edit {
     Ranking(bool),
     Theme(String),
     Shortcut(String),
+    PluginShortcut(String, String, Option<String>),
     Login(bool),
     CompleteOnboarding,
 }
@@ -25,6 +26,7 @@ impl Edit {
             Self::Ranking(value) => prefs.search.personalized_ranking = value,
             Self::Theme(value) => prefs.appearance.theme = value.trim().to_owned(),
             Self::Shortcut(value) => prefs.shortcuts.toggle_launcher = value.trim().to_owned(),
+            Self::PluginShortcut(plugin, command, value) => prefs.shortcuts.set_command(plugin, command, value),
         }
     }
 }
@@ -50,8 +52,12 @@ pub fn save(expected: &Preferences, edit: Edit) -> Result<String, String> {
         Instance::Absent => false,
         Instance::Primary(_) => unreachable!("client-only endpoint"),
     };
-    if matches!(&edit, Edit::Shortcut(_)) && (!cfg!(target_os = "macos") || !connected) {
+    if matches!(&edit, Edit::Shortcut(_) | Edit::PluginShortcut(..)) && (!cfg!(target_os = "macos") || !connected) {
         return Err("Start the launcher on macOS to validate a new shortcut. Linux shortcuts are managed by your desktop.".into());
+    }
+    if let Edit::PluginShortcut(plugin, command, Some(_)) = &edit
+        && !oml_plugin_config::shortcut_eligible(&paths, plugin, command) {
+        return Err("Enable the extension and review its command before assigning a shortcut.".into());
     }
     if connected {
         endpoint.send(Command::Status).map_err(|e| format!("Launcher not responsive; no settings changed: {e}"))?;

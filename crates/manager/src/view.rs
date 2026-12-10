@@ -265,11 +265,11 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             let mut content = column![description("Customize how you interact with the launcher.", p), section("Global shortcuts",p)];
             if cfg!(target_os = "macos") {
                 let enabled = app.shortcut_editable();
-                let recorder: Element<'_,Message> = if app.recording_shortcut {
+                let recorder: Element<'_,Message> = if app.recording_shortcut && app.recording_plugin.is_none() {
                     controls::control("Press shortcut…", Message::CancelShortcutRecording, true, Variant::Outline, controls::STANDARD,p)
                 } else {
                     button(keycap::keys(&app.shortcut_input,false,p)).padding(4).style(move |_,status| controls::style(p,Variant::Outline,status))
-                        .on_press_maybe(enabled.then_some(Message::RecordShortcut)).into()
+                        .on_press_maybe((enabled && !app.recording_shortcut).then_some(Message::RecordShortcut)).into()
                 };
                 content = content.push(components::group([components::preference("Toggle launcher", "Open or dismiss the search window.",
                     row![recorder, controls::control("Reset", Message::ResetShortcut, enabled && !app.recording_shortcut,Variant::Ghost,controls::STANDARD,p)].spacing(6).align_y(Alignment::Center).into(),p)],p));
@@ -281,6 +281,13 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             } else {
                 content = content.push(description("Linux shortcuts are managed by your desktop environment. Bind your preferred shortcut to:", p))
                     .push(text("oml toggle").color(p.accent_bright));
+            }
+            if let Ok(entries) = &app.snapshot.plugins {
+                let mut rows = Vec::new();
+                for entry in entries {
+                    rows.extend(plugin_shortcut_rows(app, entry, p));
+                }
+                if !rows.is_empty() { content = content.push(section("Extension shortcuts", p)).push(components::group(rows, p)); }
             }
             content = content.push(section("Launcher navigation",p)).push(components::group([
                 components::preference("Navigate results", "Move selection up or down.", keycap::keys("up+down",false,p),p),
@@ -608,6 +615,10 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     } else if let Err(error) = &entry.values {
         content = content.push(components::feedback("Extension preferences unavailable", error, p.danger, p)).push(description("Existing settings were not overwritten.",p));
     }
+    let shortcut_rows = plugin_shortcut_rows(app, entry, p);
+    if !shortcut_rows.is_empty() {
+        content = content.push(section("Shortcuts", p)).push(components::group(shortcut_rows, p));
+    }
     let advanced = if app.advanced_open {
         let lifecycle = match manifest.lifecycle { oml_plugin_sdk::manifest::Lifecycle::OnDemand => "On demand", oml_plugin_sdk::manifest::Lifecycle::Session => "Session", oml_plugin_sdk::manifest::Lifecycle::Background => "Background" };
         let mut info = column![info_row("Permissions", components::permissions(&manifest.capabilities),p), info_row("Lifecycle",lifecycle,p)].spacing(8);
@@ -616,6 +627,35 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     } else { None };
     content = content.push(components::accordion(&app.artwork, "Advanced information", app.advanced_open, Message::ToggleAdvanced, advanced,p));
     content
+}
+
+/// Render the same command assignments in Preferences and extension details.
+fn plugin_shortcut_rows<'a>(app: &'a App, entry: &'a crate::plugin_settings::Entry, p: Palette) -> Vec<Element<'a, Message>> {
+    let Ok(manifest) = &entry.manifest else { return Vec::new(); };
+    manifest.commands.iter().filter(|command| command.global_shortcut).map(|command| {
+        let saved = app.snapshot.preferences.as_ref().and_then(|prefs| prefs.shortcuts.command(&entry.id, &command.id));
+        let recording = app.recording_shortcut && app.recording_plugin.as_ref().is_some_and(|(plugin, id)| plugin == &entry.id && id == &command.id);
+        let enabled = app.shortcut_editable() && !app.recording_shortcut && entry.enabled == Ok(true) && !app.plugin_dirty();
+        let control: Element<'a, Message> = if !cfg!(target_os = "macos") {
+            text("Desktop shortcut").size(m::CAPTION).color(p.muted).into()
+        } else if recording {
+            controls::control("Press shortcut…", Message::CancelShortcutRecording, true, Variant::Outline, controls::STANDARD, p)
+        } else {
+            let set = Message::RecordPluginShortcut(entry.id.clone(), command.id.clone());
+            let mut buttons = row![].spacing(6).align_y(Alignment::Center);
+            buttons = if let Some(saved) = saved {
+                buttons.push(button(keycap::keys(saved, false, p)).padding(4).style(move |_, status| controls::style(p, Variant::Outline, status)).on_press_maybe(enabled.then_some(set)))
+                    .push(controls::control("Clear", Message::ClearPluginShortcut(entry.id.clone(), command.id.clone()), app.shortcut_editable() && !app.recording_shortcut && !app.plugin_dirty(), Variant::Ghost, controls::STANDARD, p))
+            } else { buttons.push(controls::control("Set shortcut", set, enabled, Variant::Outline, controls::STANDARD, p)) };
+            buttons.into()
+        };
+        let detail = if !cfg!(target_os = "macos") {
+            format!("oml open --plugin {} --command {}", entry.id, command.id)
+        } else if recording { "Press a modified key; Esc cancels. Assignment is saved after recording.".into() }
+        else if entry.enabled != Ok(true) { format!("{} · Disabled", manifest.name) }
+        else { format!("{} · {}", manifest.name, command.description) };
+        row![column![text(command.title.as_str()).size(m::BODY).color(p.foreground), text(detail).size(m::CAPTION).color(p.muted)].spacing(4).width(Length::Fill), control].spacing(16).align_y(Alignment::Center).into()
+    }).collect()
 }
 
 #[derive(Clone,PartialEq,Eq)]

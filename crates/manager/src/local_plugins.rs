@@ -150,7 +150,7 @@ pub fn update_for_user(expected: &Manifest, candidate: &Preview) -> Result<Strin
     let paths = Paths::for_user().map_err(|e| e.to_string())?;
     if !crate::marketplace::newer(&expected.version, &candidate.manifest.version) { return Err("Update must be a newer version".into()); }
     let enabled = swap(&paths, expected, candidate).map_err(|e| e.to_string())?;
-    Ok(format!("{} updated to {}. Previous package retained. {}", candidate.manifest.name, candidate.manifest.version, if enabled { "Enabled." } else { "Disabled; enable to approve capabilities." }))
+    Ok(format!("{} updated to {}. Previous package retained. {}{}", candidate.manifest.name, candidate.manifest.version, if enabled { "Enabled." } else { "Disabled; enable to approve capabilities." }, refresh_shortcuts()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,12 +206,36 @@ pub fn install_for_user(preview: &Preview) -> Result<String, String> {
 pub fn change_for_user(manifest: &Manifest, action: Change) -> Result<String, String> {
     let paths = Paths::for_user().map_err(|e| e.to_string())?;
     change(&paths, manifest, action).map_err(|e| e.to_string())?;
-    Ok(match action {
+    let cleanup = if action == Change::Uninstall {
+        let result = (|| -> io::Result<()> {
+            let mut prefs = oml_config::Preferences::load(&paths)?;
+            let before = prefs.shortcuts.plugin_commands.len();
+            prefs.shortcuts.plugin_commands.retain(|entry| entry.plugin != manifest.id);
+            if prefs.shortcuts.plugin_commands.len() != before { prefs.save(&paths)?; }
+            Ok(())
+        })();
+        if result.is_err() { " Shortcut assignments could not be removed; review configuration." } else { "" }
+    } else { "" };
+    let notice = match action {
         Change::Enable => "Plugin enabled. Available on the next query.",
         Change::Disable => "Plugin disabled. New queries and host actions are blocked; dismiss an existing plugin view to cancel its work.",
         Change::Uninstall => "Plugin removed. Settings retained.",
         Change::Rollback => "Previous package restored. Settings retained; check activation.",
-    }.into())
+    };
+    Ok(format!("{notice}{cleanup}{}", refresh_shortcuts()))
+}
+
+fn refresh_shortcuts() -> &'static str {
+    if !cfg!(target_os = "macos") { return ""; }
+    use oml_ipc::{Command, ipc::{Endpoint, Instance}};
+    match Endpoint::for_user().and_then(|endpoint| match endpoint.acquire(false)? {
+        Instance::Existing => endpoint.send(Command::ApplyPreferences),
+        Instance::Absent => Ok(()),
+        Instance::Primary(_) => unreachable!("client-only endpoint"),
+    }) {
+        Ok(()) => "",
+        Err(_) => " Shortcut refresh not confirmed; reload or restart the launcher.",
+    }
 }
 
 #[cfg(test)]
