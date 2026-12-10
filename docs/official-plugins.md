@@ -85,7 +85,7 @@ removed on normal closure or refresh. Developer builds show source and SDK revis
 under System → Developer. Source provenance records the last successful source build,
 not a cryptographic signature or necessarily the currently installed rollback version.
 
-CLI `one-more-launcher quit` stops both Manager and launcher, including when only
+CLI `oml quit` stops both Manager and launcher, including when only
 Manager is running. It waits for the instance locks to release, with bounded timeouts.
 Tray Quit also requests Manager shutdown. Manager cancels active Marketplace work
 and waits for completion; process-group termination remains best effort. Closing the

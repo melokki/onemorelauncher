@@ -6,8 +6,10 @@ On macOS a single public `One More Launcher.app` contains the Manager at
 bundle identifiers (`local.one-more-launcher` and `local.one-more-launcher.manager`)
 and executables. Only Manager has a normal Dock presence.
 
-Both stable CLI paths in `~/.local/bin` and the existing login registration are
-preserved. The installer accepts the older combined-bundle link and the former
+The canonical executable names are `oml` and `oml-manager`. The old long CLI
+names in `~/.local/bin` remain relative compatibility symlinks, not additional
+binaries. Existing login registration is preserved; new registrations use `oml`.
+Cargo package names, bundle identifiers and configuration directories are unchanged. The installer accepts the older combined-bundle link and the former
 standalone Manager link; the standalone app is removed only as part of a
 successful migration. Installer-owned files are backed up and restored on
 ordinary failures. No configuration or plugin data is moved.
@@ -22,9 +24,9 @@ The internal Manager CLI remains available for diagnostics and compatibility.
 ## Shutdown contract
 
 - Close Manager or use its Dock Quit / Cmd+Q: Manager only.
-- `one-more-launcher-manager quit`: request Manager-only shutdown through its own IPC endpoint.
-- `one-more-launcher quit` or tray Quit: coordinated shutdown of both processes.
-- Escape / `one-more-launcher close`: dismiss search, do not stop the daemon.
+- `oml-manager quit`: request Manager-only shutdown through its own IPC endpoint.
+- `oml quit` or tray Quit: coordinated shutdown of both processes.
+- Escape / `oml close`: dismiss search, do not stop the daemon.
 
 Manager's existing close path cancels an active build and waits for completion;
 OS-driven termination during a build still requires native testing. The shared

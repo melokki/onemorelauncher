@@ -73,7 +73,7 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
         ].align_y(Alignment::Center).spacing(10);
         results = results.push(button(content)
             .width(Length::Fill)
-            .height(window_layout::APP_ROW_HEIGHT)
+            .height(u32::from(window_layout::APP_ROW_HEIGHT))
             .padding([3, 9])
             .style(move |_, status| p.result(selected, status))
             .on_press_maybe((!launching).then_some(Message::ActivateRow(entry.path.clone()))));
@@ -123,7 +123,7 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 70)).size(11).color(p.muted)); }
             let action = item.actions.first().map_or("", |action| action.label.as_str());
             let content = row![labels, text(if selected { shorten(action, 24) } else { String::new() }).size(12).color(p.accent_bright)].spacing(8).align_y(Alignment::Center);
-            results = results.push(button(content).width(Length::Fill).height(window_layout::PLUGIN_ROW_HEIGHT).padding([4, 9])
+            results = results.push(button(content).width(Length::Fill).height(u32::from(window_layout::PLUGIN_ROW_HEIGHT)).padding([4, 9])
                 .style(move |_, status| p.result(selected, status))
                 .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
         }
@@ -148,7 +148,7 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
     for index in start..end {
         let selected = state.selected == index;
         let content = row![text(shorten(&state.choices[index].0, 85)).size(16).width(Length::Fill), container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25)].align_y(Alignment::Center);
-        rows = rows.push(button(content).width(Length::Fill).height(window_layout::ACTION_ROW_HEIGHT).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
+        rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::ACTION_ROW_HEIGHT)).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
     }
     let footer = footer(p, "Actions", "Run", false, state.choices.len() > 1, id, Message::Escape(id));
     container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), rows.height(Length::Fill), footer].spacing(9).padding(14).width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| rounded_panel(p)).into()

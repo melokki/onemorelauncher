@@ -39,8 +39,8 @@ select or invoke results; Enter invokes the first declared action.
 The CLI also supports:
 
 ```text
-one-more-launcher open --plugin org.example.fixture --query hello
-one-more-launcher open --plugin org.example.fixture --mode workspaces --cwd /tmp --arg pane=%12 --query hello
+oml open --plugin org.example.fixture --query hello
+oml open --plugin org.example.fixture --mode workspaces --cwd /tmp --arg pane=%12 --query hello
 ```
 
 Context is caller supplied, not a permission grant. Context is only passed when

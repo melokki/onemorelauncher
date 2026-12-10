@@ -10,7 +10,7 @@ System > Diagnostics page remains in public builds for support information.
 Close Manager and quit the installed launcher before replacing either executable.
 
 ```fish
-~/.local/bin/one-more-launcher quit
+~/.local/bin/oml quit
 just install-dev
 ```
 

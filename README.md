@@ -20,7 +20,7 @@ just check
 just test
 just lint
 just build
-./target/release/one-more-launcher
+./target/release/oml
 ```
 
 Up/Down selects results (the six-row viewport follows selection); Enter or click requests the OS to open the selected application. A successful launch request dismisses the window; failure is reported in the window if still visible and in the terminal. Escape dismisses. Clicking another app after the launcher receives focus dismisses the window. Closing the window does not stop the daemon; the search is reset when it opens again.
@@ -28,15 +28,15 @@ Up/Down selects results (the six-row viewport follows selection); Enter or click
 Use a **second** terminal for control commands (do not enter these into the first process's stdin):
 
 ```sh
-./target/release/one-more-launcher toggle
-./target/release/one-more-launcher status
-./target/release/one-more-launcher quit
+./target/release/oml toggle
+./target/release/oml status
+./target/release/oml quit
 ```
 
 The first process runs in the foreground for development logs but does not read stdin. The daemon can also be started hidden:
 
 ```sh
-./target/release/one-more-launcher start
+./target/release/oml start
 ```
 
 | Command | Behavior |
@@ -58,8 +58,8 @@ Only open/toggle/start can create an instance. A command acknowledgement means i
 Default shortcut: **Control+Shift+Space**. The first instance registers a native hotkey using `global-hotkey` on the GUI thread. If registration fails (for example another launcher owns it), the command interface remains available and a diagnostic is printed. Change the shortcut or disable it:
 
 ```sh
-./target/release/one-more-launcher start --hotkey 'ctrl+space'
-./target/release/one-more-launcher start --no-hotkey
+./target/release/oml start --hotkey 'ctrl+space'
+./target/release/oml start --no-hotkey
 ```
 
 These are alternative startup commands, not commands to run consecutively. Press/release events are debounced without polling. A finished `.app` bundle, accessory/Dock policy, and login-item integration are deferred; development binaries are not packaged applications. OS focus behavior, hotkey delivery when hidden and focus restoration must be tested on a real Mac.
@@ -69,7 +69,7 @@ These are alternative startup commands, not commands to run consecutively. Press
 Use a custom shortcut in your desktop's keyboard settings, executing the **absolute path** to the built executable followed by `toggle`. For example:
 
 ```text
-/home/your-user/projects/one-more-launcher/target/release/one-more-launcher toggle
+/home/your-user/projects/one-more-launcher/target/release/oml toggle
 ```
 
 Choose a free shortcut (for example Control+Shift+Space if available). No X11 key grab, polling daemon, compositor-specific extension or portal dependency is added. XDG portal integration and packaging may be evaluated later. Placement, always-on-top and focus are compositor-controlled. The fallback is intentionally explicit; this batch does not promise native shortcut registration on Linux.
@@ -79,8 +79,8 @@ Choose a free shortcut (for example Control+Shift+Space if available). No X11 ke
 `themes/forgejo-dark.ron` is the default (Forgejo Dark — Code Forge Refined). `themes/forgejo-light.ron` is a provisional light companion. Colors are validated and converted centrally in `theme.rs`; widget layouts do not contain RGB literals. Defaults are embedded. Start a new instance with:
 
 ```sh
-./target/release/one-more-launcher --theme light
-./target/release/one-more-launcher --theme themes/forgejo-dark.ron
+./target/release/oml --theme light
+./target/release/oml --theme themes/forgejo-dark.ron
 ```
 
 Copy either file, retain all named fields, edit the hex values and start with `--theme /path/to/your-theme.ron`. Invalid, missing or unknown fields fail with a diagnostic. Runtime `dark`/`light` commands select built-in themes; external file edits require restarting with the chosen file. Persistent preferences can now be edited in config.ron; see Batch 6 below.
@@ -111,7 +111,7 @@ Use `just toggle` to measure warm reopen without Cargo invocation. Metrics repor
 
 ```sh
 time cargo build --release -p one-more-launcher
-ls -lh target/release/one-more-launcher
+ls -lh target/release/oml
 just deps
 ```
 
@@ -202,7 +202,7 @@ Stop the old daemon before rebuilding (`just quit`), run `just fmt`, `just check
 - The daemon records a launch only when the OS launch helper returns success. This is acceptance of the launch request, not proof the application finished starting. Launches outside One More Launcher are not monitored. Successful late results after a window closes still count, unless the history was reset while the launch was pending. A launch completion does not reorder the current visible selection; the next query or reopen uses the updated history.
 - History is keyed by the exact installed application path (not name). Moving an application can lose its old ranking. Non-UTF-8 paths can be launched but are not recorded. Up to 512 paths are retained; oldest last-used entry is evicted at capacity. No stored search terms, clipboard content, network calls, extra daemon threads, or new external crates (the core now uses existing workspace serde).
 - macOS: `~/Library/Application Support/one-more-launcher/usage.ron`. Linux: `$XDG_STATE_HOME/one-more-launcher/usage.ron` or `~/.local/state/one-more-launcher/usage.ron`. The directory must be private and non-symlink (0700); files are created with 0600 permissions. A versioned RON file is read once at startup (maximum 4 MiB). Each accepted launch writes a small snapshot synchronously using a same-directory temporary file, file sync and atomic rename. The primary daemon is the only writer. A sudden power loss can still lose the last update; the directory is not synced. Failed writes are reported on the terminal; session ranking remains available. Invalid or unsupported history is preserved and persistence is disabled until explicit reset; no silent overwrite.
-- `just reset-history` or `one-more-launcher reset-history` sends the running daemon a reset request. IPC acknowledgement means accepted for processing; check daemon output for confirmation. Reset clears the in-memory history and writes an empty snapshot; persistence failure is reported separately. An explicit reset may replace a malformed or newer history file. The command requires the daemon to be running. Do not delete the data file while the daemon is active.
+- `just reset-history` or `oml reset-history` sends the running daemon a reset request. IPC acknowledgement means accepted for processing; check daemon output for confirmation. Reset clears the in-memory history and writes an empty snapshot; persistence failure is reported separately. An explicit reset may replace a malformed or newer history file. The command requires the daemon to be running. Do not delete the data file while the daemon is active.
 - The result counter now uses the existing semantic `secondary` color, resolving the unused palette field warning while retaining custom theme compatibility. The window layout, shortcut and icon cache are unchanged.
 
 ### Batch 5 validation
@@ -250,7 +250,7 @@ Edit the file without changing its private permissions, then `just reload-config
 On startup, if no `usage.ron` exists, valid private `usage.toml` is migrated once. The original remains as a backup. RON takes precedence, including when malformed (no fallback to stale TOML). Explicit reset clears both RON history and the legacy backup. Existing history is not scanned from other locations. Built-in RON themes have identical colors to their TOML predecessors; the old examples remain for compatibility. Custom `.toml` themes can still be loaded with `--theme` or an absolute config theme path. To convert a custom theme without overwriting its original or an existing `.ron`:
 
 ```sh
-./target/release/one-more-launcher migrate-theme /absolute/path/custom.toml
+./target/release/oml migrate-theme /absolute/path/custom.toml
 ```
 
 Select the resulting RON file by absolute path in `config.ron`. TOML remains linked for legacy migration and can be removed after the compatibility period. No new runtime or background worker is required. Measure binary size and physical footprint again after building.
@@ -260,17 +260,17 @@ Select the resulting RON file by absolute path in `config.ron`. TOML remains lin
 
 The launcher owns the tray for its process lifetime. macOS uses a template icon and accessory activation policy (no permanent Dock icon); Linux uses the StatusNotifierItem/KSNI backend without GTK or AppIndicator. Linux requires a desktop panel that hosts StatusNotifierItems; use the panel context menu (typically right click). The KSNI backend maintains a D-Bus service worker while the tray exists; our code adds no timer or polling loop. Shortcut and CLI activation still work if tray creation fails. macOS activation and focus need native testing, especially with other fullscreen apps.
 
-The native menu offers Open Launcher, Settings, Marketplace, Reload Configuration and Quit. Settings and Marketplace are disabled until an executable `one-more-launcher-manager` exists beside the launcher. Restart the launcher after installing the companion to refresh those menu entries. The Manager UI and its own single-instance routing are Batch 8, not included here. `one-more-launcher settings` and `one-more-launcher marketplace` resolve the same sibling executable, pass an allowlisted page argument and report missing executables or nonzero exits. These CLI commands work even with the launcher stopped and wait for the Manager invocation to exit. Tray requests use a worker that waits and reaps the child, never blocking Iced; it exists only for the lifetime of that invocation. No shell, PATH lookup, marketplace dependencies or placeholder manager.
+The native menu offers Open Launcher, Settings, Marketplace, Reload Configuration and Quit. Settings and Marketplace are disabled until an executable `oml-manager` exists beside the launcher. Restart the launcher after installing the companion to refresh those menu entries. The Manager UI and its own single-instance routing are Batch 8, not included here. `oml settings` and `oml marketplace` resolve the same sibling executable, pass an allowlisted page argument and report missing executables or nonzero exits. These CLI commands work even with the launcher stopped and wait for the Manager invocation to exit. Tray requests use a worker that waits and reaps the child, never blocking Iced; it exists only for the lifetime of that invocation. No shell, PATH lookup, marketplace dependencies or placeholder manager.
 
 `show_tray_icon` in config.ron can be changed and applied using `just reload-config`. Turning it off drops the tray; turning it on registers it again. Native creation failure rejects live reload and retains the previous applied preferences. The saved file is not rolled back; edit it and retry. A missing desktop host may hide a successfully registered Linux item; use CLI activation. Menu bar appearance is native, not themed by the Iced palette. The Linux icon uses a small orange double-chevron; macOS recolours a monochrome template automatically. No assets or icon fonts needed.
 
 ### Desktop smoke test
 
 1. Stop the old daemon, format/check/test/lint, then `just build`.
-2. Start hidden with `./target/release/one-more-launcher start --metrics`. Verify the tray appears without opening search. On macOS check Dock absence and use Ctrl+Shift+Space to open search, including after switching apps. On Linux check panel integration and the desktop shortcut invoking `toggle`.
+2. Start hidden with `./target/release/oml start --metrics`. Verify the tray appears without opening search. On macOS check Dock absence and use Ctrl+Shift+Space to open search, including after switching apps. On Linux check panel integration and the desktop shortcut invoking `toggle`.
 3. Choose Open Launcher, type and launch an application, then reopen. Check Escape and focus-loss dismissal. Repeat several times.
 4. Change `show_tray_icon: false` in config.ron and execute `just reload-config` from a second terminal. Check the tray disappears but shortcut/IPC remain usable. Restore `true`, reload and repeat; ensure no duplicate items. Check invalid theme reload does not alter tray visibility.
-5. The Manager items are disabled before Batch 8; `./target/release/one-more-launcher settings` should report the missing sibling instead of launching a placeholder. Quit using the native menu and check the process exits, tray disappears and a new daemon starts normally.
+5. The Manager items are disabled before Batch 8; `./target/release/oml settings` should report the missing sibling instead of launching a placeholder. Quit using the native menu and check the process exits, tray disappears and a new daemon starts normally.
 6. Measure binary size and physical footprint (macOS `vmmap -summary PID | grep 'Physical footprint'`) with the tray enabled and disabled on fresh processes. On Linux compare PSS in `/proc/PID/smaps_rollup`. Compare search benchmark and warm-open task time with Batch 5. No claims of performance improvements until measured.
 
 ## Batch 8 — Manager foundation
@@ -285,13 +285,13 @@ The existing two-byte local desktop IPC is retained. Manager owns a distinct `ma
 2. `just build` builds both release siblings. Start `just bench-hidden` so the tray sees the newly built Manager. Select Settings or Marketplace in the tray. Direct CLI equivalents are `just settings` and `just marketplace` (the first invocation waits until the Manager closes). The Manager can also run independently: `just bench-manager settings` or `just bench-manager marketplace`.
 3. Navigate Preferences / Extensions / System. General, Appearance, Shortcuts and Search display saved preferences (not live active values if CLI overrides are present). Appearance offers a temporary Manager-only preview of the two bundled Forgejo themes and a restore action. No settings are written in this batch. Invalid configuration is shown as an error without replacing the file. Discover, Installed, Installation and Updates explicitly describe deferred functionality; no fake listings or downloads. Diagnostics displays the local configuration path, PID, renderer and snapshot of the launcher IPC connection. Refresh rereads settings and checks connection without polling.
 4. Open Settings a second time, then Marketplace; only one Manager process should exist and its selected page should change. Minimize it and repeat. Close the native window, verify the Manager process exits and the tray / launcher remain responsive. Repeat with the launcher stopped; the Manager shows an offline status. Native foreground activation and Dock behaviour require testing on the target desktop.
-5. Measure both executables separately (`ls -lh target/release/one-more-launcher{,-manager}` in Bash, or list each explicitly in fish). On macOS use the Manager PID from Diagnostics and the launcher PID from its startup log with `vmmap -summary PID | grep 'Physical footprint'`. Compare launcher footprint before, during and after Manager use. Closing Manager should terminate its process; the resident launcher may retain OS caches or allocator resources. No runtime measurements are claimed yet.
+5. Measure both executables separately (`ls -lh target/release/oml{,-manager}` in Bash, or list each explicitly in fish). On macOS use the Manager PID from Diagnostics and the launcher PID from its startup log with `vmmap -summary PID | grep 'Physical footprint'`. Compare launcher footprint before, during and after Manager use. Closing Manager should terminate its process; the resident launcher may retain OS caches or allocator resources. No runtime measurements are claimed yet.
 
 Batch 9 adds actual preference editing, live application, validation and rollback. Batch 10 handles onboarding and startup. Marketplace and plugin runtime follow later. The previous Batch 7 instructions about disabled Manager menu entries apply only if the companion executable is missing.
 
 ## Batch 9 — Functional preferences
 
-Build and restart **both** release executables after updating. Manager now saves changes to the existing versioned `config.ron` and requests acknowledged live application via the private socket. Tray visibility, focus-loss dismissal, personalized ranking and bundled/custom themes are editable. Custom theme input accepts an absolute file path. On macOS, the Shortcuts page accepts a typed combination (such as `ctrl+shift+space`) and requests native registration; the replacement is registered before the old shortcut is unregistered. CLI `--hotkey` or `--no-hotkey` overrides intentionally prevent changing the live shortcut from Manager; restart without them first. Linux continues to use the desktop environment's shortcut binding to `one-more-launcher toggle`. Launch-at-login is intentionally read-only until Batch 10. No new external dependencies or resident polling are introduced.
+Build and restart **both** release executables after updating. Manager now saves changes to the existing versioned `config.ron` and requests acknowledged live application via the private socket. Tray visibility, focus-loss dismissal, personalized ranking and bundled/custom themes are editable. Custom theme input accepts an absolute file path. On macOS, the Shortcuts page accepts a typed combination (such as `ctrl+shift+space`) and requests native registration; the replacement is registered before the old shortcut is unregistered. CLI `--hotkey` or `--no-hotkey` overrides intentionally prevent changing the live shortcut from Manager; restart without them first. Linux continues to use the desktop environment's shortcut binding to `oml toggle`. Launch-at-login is intentionally read-only until Batch 10. No new external dependencies or resident polling are introduced.
 
 Each edit is a short-lived Manager worker. It validates the configuration and theme, checks for a stale snapshot, atomically writes the candidate, then requests application. Explicit rejection restores the previous file (including original formatting) if the candidate is still on disk. A timeout or transport failure is ambiguous: the candidate is retained and the Manager reports that live state is unconfirmed. Reload or restart to reconcile. The new Manager-only opcodes 13 and 14 ensure older daemons cannot accidentally acknowledge these new operations. Do not edit the file concurrently with Manager or run different versions of the binaries; checks for external edits are best-effort, not a cross-process file transaction. Ordinary successful saves serialize the file with Serde/RON, so comments and manual formatting may not be retained. Offline settings edits are saved for next start, except macOS shortcut edits and history reset, which require the live daemon. Invalid RON is not silently replaced. A valid config with a missing custom theme can be repaired by selecting a bundled theme.
 
@@ -310,9 +310,9 @@ The Search page includes a two-step confirmation for clearing usage history. The
 
 Build and install both executables under a stable, user-owned path with `just install-local`. Quit both Manager and launcher first, including any running development instance. This is a local developer installation, not the final signed macOS application bundle or Linux package. No sudo is required. The recipe replaces the two named installed executables; it does not reset settings, themes, or usage history.
 
-Open `~/.local/bin/one-more-launcher-manager` to begin first-run setup. It appears on the first successful General settings load when `onboarding_completed` is false, including existing development installs. The four steps cover welcome, activation shortcut, theme and desktop login. Skip and Finish persist completion, and General > Replay setup is available later. Closing mid-setup does not mark completion; changes already made remain saved. Opening Marketplace directly does not force onboarding. The daemon never automatically opens onboarding at desktop login.
+Open `~/.local/bin/oml-manager` to begin first-run setup. It appears on the first successful General settings load when `onboarding_completed` is false, including existing development installs. The four steps cover welcome, activation shortcut, theme and desktop login. Skip and Finish persist completion, and General > Replay setup is available later. Closing mid-setup does not mark completion; changes already made remain saved. Opening Marketplace directly does not force onboarding. The daemon never automatically opens onboarding at desktop login.
 
-Use the explicit Start launcher button to start the hidden companion (or `~/.local/bin/one-more-launcher start` from a terminal for debugging). The manager can be closed afterward. Linux global activation still requires a desktop shortcut pointing to the absolute installed executable path with the `toggle` argument. macOS shortcut editing requires a responsive launcher.
+Use the explicit Start launcher button to start the hidden companion (or `~/.local/bin/oml start` from a terminal for debugging). The manager can be closed afterward. Linux global activation still requires a desktop shortcut pointing to the absolute installed executable path with the `toggle` argument. macOS shortcut editing requires a responsive launcher.
 
 Launch at login creates a per-user entry for the installed launcher only: `~/Library/LaunchAgents/local.one-more-launcher.plist` on macOS, or `${XDG_CONFIG_HOME:-$HOME/.config}/autostart/one-more-launcher.desktop` on Linux. No KeepAlive, immediate launchctl bootstrap, root access, or Manager autostart. Removal takes effect at the next sign-in and does not kill the running daemon. OS-level permission and actual startup are not verified merely by entry presence. An externally modified entry is reported and never overwritten/deleted; review it manually. The Linux backend deliberately rejects unusual executable path characters rather than misquoting them.
 
@@ -324,23 +324,23 @@ Before removing a local installation, disable launch at login in Manager, close 
 
 The GUI-independent `oml-plugin-sdk` crate defines static RON manifests and versioned, bounded JSON-line IPC. It is not linked into either desktop executable yet. See [the protocol contract](docs/plugin-protocol-v1.md) and run `just test-sdk` for its regression tests. No plugins are installed or started in this batch.
 
-To start the installed daemon without keeping a terminal attached, open One More Launcher from the desktop, or run `nohup ~/.local/bin/one-more-launcher start >/dev/null 2>&1 &` and `disown` in fish. Quit via the menu bar or `~/.local/bin/one-more-launcher quit`. Batch 11.1 adds the desktop entry points described below.
+To start the installed daemon without keeping a terminal attached, open One More Launcher from the desktop, or run `nohup ~/.local/bin/oml start >/dev/null 2>&1 &` and `disown` in fish. Quit via the menu bar or `~/.local/bin/oml quit`. Batch 11.1 adds the desktop entry points described below.
 
 
 ### Batch 11.1 — Desktop installation
 
-Close Manager and quit the running launcher first (menu bar > Quit, or `~/.local/bin/one-more-launcher quit`). Then run `just install-local`. The installer builds both release binaries, checks the two instance locks, stages files before publication, and replaces only the named local installation artifacts. Do not start either application during the update. No root privileges or network requests are needed by the installer itself (Cargo may fetch build dependencies). Existing preferences, history, themes, and login entries are untouched.
+Close Manager and quit the running launcher first (menu bar > Quit, or `~/.local/bin/oml quit`). Then run `just install-local`. The installer builds both release binaries, checks the two instance locks, stages files before publication, and replaces only the named local installation artifacts. Do not start either application during the update. No root privileges or network requests are needed by the installer itself (Cargo may fetch build dependencies). Existing preferences, history, themes, and login entries are untouched.
 
-- **macOS:** Open **One More Launcher.app** from `~/Applications`. Its Manager is an embedded app under `Contents/Helpers`, with its own bundle identifier and Dock identity. Open Preferences or Extensions from the menu bar. The CLI symlinks retain their names. Local signing/notarization and final public distribution are not provided here.
+- **macOS:** Open **One More Launcher.app** from `~/Applications`. Its Manager is an embedded app under `Contents/Helpers`, with its own bundle identifier and Dock identity. Open Preferences or Extensions from the menu bar. The canonical CLI symlinks are `oml` and `oml-manager`. The former long names remain compatibility symlinks. Local signing/notarization and final public distribution are not provided here.
 - **Linux:** open **One More Launcher** from the desktop application menu. Preferences and Extensions are desktop actions where supported. The two binaries remain in `~/.local/bin`, with one public desktop entry. A desktop-configured shortcut still needs the absolute launcher path plus `toggle`; tray visibility depends on the desktop environment.
 
-A fresh Manager process opened without arguments automatically attempts to start the launcher hidden if it is offline and the saved configuration is valid. The existing first-run flow and Start launcher control remain available. Closing Manager leaves the launcher running. Explicit `one-more-launcher-manager settings` and `marketplace` invocations retain offline editing, and an already-open Manager is simply focused/navigated by another invocation. Use the Start launcher button if that existing Manager is offline. The launcher CLI's `settings` and `marketplace` commands now return after spawning their detached companion; successful spawn does not prove that the window appeared. Development `start` and `open` still run in the foreground when they create a primary daemon, for logs.
+A fresh Manager process opened without arguments automatically attempts to start the launcher hidden if it is offline and the saved configuration is valid. The existing first-run flow and Start launcher control remain available. Closing Manager leaves the launcher running. Explicit `oml-manager settings` and `marketplace` invocations retain offline editing, and an already-open Manager is simply focused/navigated by another invocation. Use the Start launcher button if that existing Manager is offline. The launcher CLI's `settings` and `marketplace` commands now return after spawning their detached companion; successful spawn does not prove that the window appeared. Development `start` and `open` still run in the foreground when they create a primary daemon, for logs.
 
-No existing desktop login file is rewritten: `~/.local/bin/one-more-launcher start` remains valid. The installer refuses a foreign app bundle, foreign desktop entry, or unexpected symlink at the reserved executable paths. It restores previous files after ordinary publication failures; abrupt termination or power loss is not a transactional update. If rollback cannot complete, it prints the backup directories and retains them for manual recovery. The app and tray icons use SVG-authored assets; see [desktop identity and branding](docs/desktop-identity.md).
+No existing desktop login file is rewritten: the old `~/.local/bin/one-more-launcher` path remains a compatibility link. New login entries use `~/.local/bin/oml`. The installer refuses a foreign app bundle, foreign desktop entry, or unexpected symlink at the reserved executable paths. It restores previous files after ordinary publication failures; abrupt termination or power loss is not a transactional update. If rollback cannot complete, it prints the backup directories and retains them for manual recovery. The app and tray icons use SVG-authored assets; see [desktop identity and branding](docs/desktop-identity.md).
 
 Run `just test-packaging` for filesystem regression tests with fake binaries, temporary homes, and simulated macOS/Linux layouts. Actual desktop activation, Dock behaviour, session startup, and running without a terminal need native tests. Run `just check`, `just test`, `just lint`, and `just check-boundaries` before installing.
 
-To remove a local installation: first disable Launch at login in Manager, close Manager, and quit launcher. On macOS, remove the two CLI symlinks and the installer-managed One More Launcher.app from your home Applications directory. On Linux, remove the two installed binaries and the installer-managed `local.one-more-launcher.desktop` and `local.one-more-launcher.png` entries. Configuration is retained. Do not remove any foreign desktop or startup file.
+To remove a local installation: first disable Launch at login in Manager, close Manager, and quit launcher. On macOS, remove the two CLI symlinks, their two legacy compatibility links and the installer-managed One More Launcher.app from your home Applications directory. On Linux, remove the two installed binaries, their two legacy compatibility links and the installer-managed `local.one-more-launcher.desktop` and `local.one-more-launcher.png` entries. Configuration is retained. Do not remove any foreign desktop or startup file.
 
 ### Batch 12 — Native plugin runtime
 

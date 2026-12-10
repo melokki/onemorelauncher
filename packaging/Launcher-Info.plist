@@ -6,7 +6,7 @@
     <key>CFBundleDisplayName</key><string>One More Launcher</string>
     <key>CFBundleName</key><string>One More Launcher</string>
     <key>CFBundleIdentifier</key><string>local.one-more-launcher</string>
-    <key>CFBundleExecutable</key><string>one-more-launcher</string>
+    <key>CFBundleExecutable</key><string>oml</string>
     <key>CFBundleIconFile</key><string>app-icon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

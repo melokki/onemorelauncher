@@ -270,7 +270,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 if !connected { content = content.push(description("Start the launcher to validate and apply a shortcut.", p)); }
             } else {
                 content = content.push(description("Linux shortcuts are managed by your desktop environment. Bind your preferred shortcut to:", p))
-                    .push(text("one-more-launcher toggle").color(p.accent_bright));
+                    .push(text("oml toggle").color(p.accent_bright));
             }
             content = content.push(section("Launcher navigation",p)).push(components::group([
                 components::preference("Navigate results", "Move selection up or down.", keycap::keys("up+down",false,p),p),
@@ -653,7 +653,7 @@ fn onboarding(app: &App, step: usize, p: Palette) -> Element<'_, Message> {
                 if ready && connected { input = input.on_input(Message::ShortcutInput); }
                 body = body.push(row![input, action("Apply shortcut", Message::SaveShortcut, ready && connected && app.shortcut_input.as_str() != shortcut, p)].spacing(8));
             } else {
-                body = body.push(description("On Linux, set your global shortcut in desktop settings to ~/.local/bin/one-more-launcher toggle (use the absolute path).", p));
+                body = body.push(description("On Linux, set your global shortcut in desktop settings to ~/.local/bin/oml toggle (use the absolute path).", p));
             }
             if matches!(&app.snapshot.connection, Connection::Offline) {
                 body = body.push(action("Start launcher", Message::StartLauncher, ready, p));

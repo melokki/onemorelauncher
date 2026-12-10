@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "oml"
+path = "src/main.rs"
+
 [features]
 dev-tools = ["oml-platform/dev-tools", "oml-core/dev-tools", "oml-plugin-runtime/dev-tools"]
 

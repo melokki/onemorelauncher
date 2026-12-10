@@ -9,7 +9,7 @@ fn home() -> io::Result<PathBuf> {
 }
 
 fn installed_launcher() -> io::Result<PathBuf> {
-    Ok(home()?.join(".local/bin/one-more-launcher"))
+    Ok(home()?.join(".local/bin/oml"))
 }
 
 fn executable(path: &Path) -> bool {
@@ -17,10 +17,10 @@ fn executable(path: &Path) -> bool {
 }
 
 pub fn installed() -> bool {
-    installed_launcher().is_ok_and(|p| executable(&p) && executable(&p.with_file_name("one-more-launcher-manager")))
+    installed_launcher().is_ok_and(|p| executable(&p) && executable(&p.with_file_name("oml-manager")))
 }
 
-struct Entry { path: PathBuf, content: String }
+struct Entry { path: PathBuf, content: String, legacy_content: Option<String> }
 
 impl Entry {
     fn current() -> io::Result<Self> {
@@ -32,14 +32,22 @@ impl Entry {
                 .unwrap_or(home()?.join(".config")).join("autostart/one-more-launcher.desktop")
         };
         let content = entry_content(&launcher, cfg!(target_os = "macos"))?;
-        Ok(Self { path, content })
+        let legacy_content = entry_content(&launcher.with_file_name("one-more-launcher"), cfg!(target_os = "macos"))?;
+        Ok(Self { path, content, legacy_content: Some(legacy_content) })
     }
 
     fn exists(&self) -> io::Result<bool> {
         match fs::symlink_metadata(&self.path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
-            Ok(m) if m.is_file() && m.len() == self.content.len() as u64 && fs::read(&self.path)? == self.content.as_bytes() => Ok(true),
+            Ok(m) if m.is_file() && (m.len() == self.content.len() as u64 || self.legacy_content.as_ref().is_some_and(|s| m.len() == s.len() as u64)) => {
+                let bytes = fs::read(&self.path)?;
+                if bytes == self.content.as_bytes() || self.legacy_content.as_ref().is_some_and(|s| bytes == s.as_bytes()) {
+                    Ok(true)
+                } else {
+                    Err(io::Error::other(format!("Unrecognized login entry at {}; not modifying it", self.path.display())))
+                }
+            }
             Ok(_) => Err(io::Error::other(format!("Unrecognized login entry at {}; not modifying it", self.path.display()))),
         }
     }
@@ -123,24 +131,29 @@ mod tests {
     use super::*;
     #[test]
     fn native_entries_start_only_the_launcher() {
-        let mac = entry_content(Path::new("/a & b/one-more-launcher"), true).unwrap();
-        assert!(mac.contains("/a &amp; b/one-more-launcher</string><string>start"));
+        let mac = entry_content(Path::new("/a & b/oml"), true).unwrap();
+        assert!(mac.contains("/a &amp; b/oml</string><string>start"));
         assert!(!mac.contains("KeepAlive"));
-        let linux = entry_content(Path::new("/a b/one-more-launcher"), false).unwrap();
-        assert!(linux.contains("Exec=\"/a b/one-more-launcher\" start\n"));
+        let linux = entry_content(Path::new("/a b/oml"), false).unwrap();
+        assert!(linux.contains("Exec=\"/a b/oml\" start\n"));
         assert!(entry_content(Path::new("/a%f/b"), false).is_err());
         assert!(entry_content(Path::new("/a\nb"), true).is_err());
     }
     #[test]
     fn registration_is_idempotent_and_preserves_foreign_files() {
         let dir = std::env::temp_dir().join(format!("oml-login-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        let entry = Entry { path: dir.join("login"), content: "owned".into() };
+        let entry = Entry { path: dir.join("login"), content: "owned".into(), legacy_content: Some("legacy-owned".into()) };
         entry.set(true).unwrap();
         entry.set(true).unwrap();
         assert!(entry.exists().unwrap());
         entry.set(false).unwrap();
         entry.set(false).unwrap();
         assert!(!entry.exists().unwrap());
+        fs::write(&entry.path, "legacy-owned").unwrap();
+        assert!(entry.exists().unwrap());
+        entry.set(true).unwrap();
+        assert_eq!(fs::read_to_string(&entry.path).unwrap(), "legacy-owned");
+        entry.set(false).unwrap();
         fs::write(&entry.path, "foreign").unwrap();
         assert!(entry.set(true).is_err());
         assert!(entry.set(false).is_err());

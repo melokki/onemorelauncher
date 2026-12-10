@@ -1,8 +1,8 @@
 //! Resolve the companion in a local installation or a development build.
 use std::path::{Path, PathBuf};
 
-pub const LAUNCHER: &str = "one-more-launcher";
-pub const MANAGER: &str = "one-more-launcher-manager";
+pub const LAUNCHER: &str = "oml";
+pub const MANAGER: &str = "oml-manager";
 const LAUNCHER_APP: &str = "One More Launcher.app";
 const MANAGER_APP: &str = "One More Launcher Manager.app";
 
@@ -42,16 +42,16 @@ mod tests {
 
     #[test]
     fn embedded_bundle_resolves_each_companion() {
-        let launcher = Path::new("/home/a/Applications/One More Launcher.app/Contents/MacOS/one-more-launcher");
-        let manager = Path::new("/home/a/Applications/One More Launcher.app/Contents/Helpers/One More Launcher Manager.app/Contents/MacOS/one-more-launcher-manager");
+        let launcher = Path::new("/home/a/Applications/One More Launcher.app/Contents/MacOS/oml");
+        let manager = Path::new("/home/a/Applications/One More Launcher.app/Contents/Helpers/One More Launcher Manager.app/Contents/MacOS/oml-manager");
         assert_eq!(companion(launcher, MANAGER), manager);
         assert_eq!(companion(manager, LAUNCHER), launcher);
     }
 
     #[test]
     fn legacy_standalone_manager_can_find_launcher() {
-        let manager = Path::new("/home/a/Applications/One More Launcher Manager.app/Contents/MacOS/one-more-launcher-manager");
-        let launcher = Path::new("/home/a/Applications/One More Launcher.app/Contents/MacOS/one-more-launcher");
+        let manager = Path::new("/home/a/Applications/One More Launcher Manager.app/Contents/MacOS/oml-manager");
+        let launcher = Path::new("/home/a/Applications/One More Launcher.app/Contents/MacOS/oml");
         assert_eq!(companion(manager, LAUNCHER), launcher);
     }
 

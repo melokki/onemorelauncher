@@ -30,13 +30,13 @@ deps:
 
 # Run only after `just build` or `just bench`.
 toggle:
-    ./target/release/one-more-launcher toggle
+    ./target/release/oml toggle
 
 status:
-    ./target/release/one-more-launcher status
+    ./target/release/oml status
 
 quit:
-    ./target/release/one-more-launcher quit
+    ./target/release/oml quit
 
 # Repeatable core-only search benchmark, independent of desktop rendering.
 bench-search:
@@ -44,11 +44,11 @@ bench-search:
 
 # Clear local usage history through the running daemon.
 reset-history:
-    ./target/release/one-more-launcher reset-history
+    ./target/release/oml reset-history
 
 # Validate and apply saved live preferences in the resident launcher.
 reload-config:
-    ./target/release/one-more-launcher reload-config
+    ./target/release/oml reload-config
 
 # Measure resident startup with no search window.
 bench-hidden:
@@ -56,10 +56,10 @@ bench-hidden:
 
 # Companion Manager commands (run just build first).
 settings:
-    ./target/release/one-more-launcher settings
+    ./target/release/oml settings
 
 marketplace:
-    ./target/release/one-more-launcher marketplace
+    ./target/release/oml marketplace
 
 run-manager *args:
     cargo run -p one-more-launcher-manager -- {{args}}

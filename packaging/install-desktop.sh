@@ -6,8 +6,10 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [ "$#" -eq 1 ] || fail 'Usage: install-desktop.sh RELEASE_DIRECTORY'
 case ${HOME:-} in /*) ;; *) fail 'HOME must be absolute';; esac
 release=$1
-launcher=one-more-launcher
-manager=one-more-launcher-manager
+launcher=oml
+manager=oml-manager
+legacy_launcher=one-more-launcher
+legacy_manager=one-more-launcher-manager
 for name in "$launcher" "$manager"; do
     [ -f "$release/$name" ] && [ -x "$release/$name" ] || fail "Missing release executable: $release/$name"
 done
@@ -23,22 +25,29 @@ manager_macos=$embedded_manager/Contents/MacOS
 legacy_manager_macos=$manager_app/Contents/MacOS
 branding=$(cd "$(dirname "$0")/../assets/branding/generated" && pwd)
 case $platform in Darwin|Linux) ;; *) fail "Unsupported platform: $platform";; esac
-# Refuse unexpected directories or symlinks at our two reserved CLI paths.
-for name in "$launcher" "$manager"; do
+# Refuse unrelated files at the new short CLI names. Old names are reserved by
+# previous versions; keep them as compatibility links for login and shortcuts.
+for name in "$launcher" "$manager" "$legacy_launcher" "$legacy_manager"; do
     path=$bin/$name
+    case $name in
+        "$launcher"|"$legacy_launcher") canonical=$launcher; legacy=$legacy_launcher;;
+        *) canonical=$manager; legacy=$legacy_manager;;
+    esac
     if [ -L "$path" ]; then
-        [ "$platform" = Darwin ] || fail "Unexpected symlink: $path"
         target=$(readlink "$path")
-        # Accept both legacy Manager paths and the embedded replacement.
-        if [ "$target" = "$macos/$name" ]; then
-            :
-        elif [ "$name" = "$manager" ] && { [ "$target" = "$manager_macos/$name" ] || [ "$target" = "$legacy_manager_macos/$name" ]; }; then
-            :
+        if [ "$name" = "$legacy" ] && [ "$target" = "$canonical" ]; then
+            : # compatibility link from a previous short-name install
+        elif [ "$platform" = Darwin ] && { [ "$target" = "$macos/$name" ] || { [ "$canonical" = "$manager" ] && { [ "$target" = "$manager_macos/$name" ] || [ "$target" = "$legacy_manager_macos/$name" ]; }; }; }; then
+            : # known app layout
         else
             fail "Unexpected symlink: $path"
         fi
-    elif [ -e "$path" ] && [ ! -f "$path" ]; then
-        fail "Not a regular file: $path"
+    elif [ -e "$path" ]; then
+        [ -f "$path" ] || fail "Not a regular file: $path"
+        if [ "$name" = "$canonical" ]; then
+            # A previous Linux install publishes this relative compatibility link.
+            [ "$platform" = Linux ] && [ -L "$bin/$legacy" ] && [ "$(readlink "$bin/$legacy")" = "$canonical" ] || fail "Refusing to overwrite an unrelated executable: $path"
+        fi
     fi
 done
 if [ "$platform" = Darwin ]; then
@@ -87,7 +96,7 @@ cleanup() {
         set +e
         rollback_failed=false
         if [ "$cli_touched" = true ]; then
-            for name in "$launcher" "$manager"; do
+            for name in "$launcher" "$manager" "$legacy_launcher" "$legacy_manager"; do
                 if [ -e "$stage/old-$name" ] || [ -L "$stage/old-$name" ]; then
                     mv -f "$stage/old-$name" "$bin/$name" || rollback_failed=true
                 elif [ -f "$stage/absent-$name" ]; then
@@ -188,8 +197,11 @@ DESKTOP
         mv "$desktop_stage/new.desktop" "$desktop_stage/new"
     fi
 fi
+# Keep the old paths working without duplicating executable files.
+ln -s "$launcher" "$stage/$legacy_launcher"
+ln -s "$manager" "$stage/$legacy_manager"
 # Save originals before any public path is replaced.
-for name in "$launcher" "$manager"; do
+for name in "$launcher" "$manager" "$legacy_launcher" "$legacy_manager"; do
     if [ -L "$bin/$name" ]; then
         ln -s "$(readlink "$bin/$name")" "$stage/old-$name"
     elif [ -e "$bin/$name" ]; then
@@ -230,7 +242,7 @@ else
     mv -f "$desktop_stage/new-icon" "$desktop_icon"
 fi
 cli_touched=true
-for name in "$launcher" "$manager"; do
+for name in "$launcher" "$manager" "$legacy_launcher" "$legacy_manager"; do
     mv -f "$stage/$name" "$bin/$name"
 done
 committed=true

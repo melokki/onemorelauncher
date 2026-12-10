@@ -204,7 +204,7 @@ impl App {
         {
             let _ = (hotkey, hotkey_override);
             drop(sender);
-            println!("Bind one-more-launcher toggle to a shortcut in your desktop settings.");
+            println!("Bind oml toggle to a shortcut in your desktop settings.");
         }
         let (history_store, history) = HistoryStore::open();
         if metrics { println!("[metrics] usage history: {} entries", history.len()); }

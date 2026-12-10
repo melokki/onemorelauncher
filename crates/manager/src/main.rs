@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("--help" | "-h") => {
-            println!("Usage: one-more-launcher-manager [settings|marketplace|about|quit|--check-stopped]");
+            println!("Usage: oml-manager [settings|marketplace|about|quit|--check-stopped]");
             return Ok(());
         }
         Some(value) => return Err(format!("unknown argument: {value}").into()),
