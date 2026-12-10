@@ -1,5 +1,5 @@
 use iced::futures::channel::{mpsc, oneshot};
-use iced::{Element, Size, Subscription, Task, Theme, window};
+use iced::{Size, Subscription, Task, window};
 use oml_config::{Paths, Preferences};
 use oml_design_system::LauncherTheme;
 use oml_ipc::{Command, ipc::{self, Endpoint, Instance, Reply}};

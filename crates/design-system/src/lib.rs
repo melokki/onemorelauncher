@@ -124,12 +124,12 @@ impl Palette {
 
 /// Shared layout tokens; the palette still comes from the user's RON theme.
 pub mod metrics {
-    pub const SMALL: u16 = 8;
-    pub const MEDIUM: u16 = 12;
-    pub const LARGE: u16 = 24;
-    pub const CAPTION: u16 = 12;
-    pub const BODY: u16 = 14;
-    pub const HEADING: u16 = 30;
+    pub const SMALL: f32 = 8.0;
+    pub const MEDIUM: f32 = 12.0;
+    pub const LARGE: f32 = 24.0;
+    pub const CAPTION: f32 = 12.0;
+    pub const BODY: f32 = 14.0;
+    pub const HEADING: f32 = 30.0;
     pub const RADIUS: f32 = 6.0;
 }
 
