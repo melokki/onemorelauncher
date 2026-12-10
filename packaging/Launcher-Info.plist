@@ -14,5 +14,6 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Calendar extensions such as Agenda can read your existing calendar events to show your schedule when you allow access.</string>
 </dict>
 </plist>
