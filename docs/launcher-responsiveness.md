@@ -22,13 +22,16 @@ tiny-skia on each compositor (transparent corners may not work everywhere).
 
 The `dev-tools` build adds bounded, in-memory first/latest successful plugin
 query observations to System > Performance Lab > resource sampling. The last
-activation-index scan and current-generation error count are reported too.
-Measurements include worker queue time, package validation, authorization and
-settings, process creation (including executable resolution), Hello/Ready,
-query exchange and validation, artwork preparation, worker total, and time from
-query input/dispatch to acceptance by the UI. They are wall-clock durations;
-not all phases are exhaustive and the input-to-reply time is not first paint.
-No expression, query text, context or returned result is included in the report.
+activation-index scan, first/latest window-open task, first/latest focus
+acquisition and current-generation error count are reported too. Measurements
+include worker queue time, package validation, authorization and settings,
+process creation (including executable resolution), Hello/Ready, query exchange
+and validation, artwork preparation, worker total, and time from query
+input/dispatch to acceptance by the UI. They are wall-clock durations; not all
+phases are exhaustive and the input-to-reply time is not first paint. Focus
+acquisition is a closer proxy for the launcher becoming interactive than the
+window-open task, but it is still not a first-paint measurement. No expression,
+query text, context or returned result is included in the report.
 
 1. Restart the launcher with a developer installation. Open it and type a complete
    expression, e.g. `1+1`. Let the result settle without activating the copy action.
@@ -36,7 +39,10 @@ No expression, query text, context or returned result is included in the report.
 3. Open Manager from the tray, go to System > Performance Lab, and sample resources.
 4. Compare first/latest accepted replies for the same plugin. Repeat after a
    restart if necessary. Neither observation guarantees a cold OS filesystem cache.
-5. Compare ordinary application search benchmark and hidden physical footprint
+5. Compare the first window-open task with the first focus-acquisition timing.
+   If the gap is large, the delay is likely after window creation rather than in
+   application discovery.
+6. Compare ordinary application search benchmark and hidden physical footprint
    against the previous build.
 
 The runtime still starts a new process per query and cancels superseded queries.
@@ -66,3 +72,5 @@ Regression checks: `just check`, `just test`, `just lint`, `just check-dev`,
   Return with Escape; the search field must recover focus.
 - Repeat on macOS and Linux (including Wayland where available). Do not treat
   passing geometry unit tests as evidence of correct native compositing.
+
+Known limitation: the native outer rectangle remains visible in the supplied macOS screenshots; native transparency requires further investigation.

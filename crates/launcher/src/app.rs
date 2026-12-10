@@ -105,7 +105,8 @@ struct App {
     query_started: Option<Instant>,
     wants_window: bool,
     metrics: bool,
-    requested_at: Option<Instant>,
+    open_requested_at: Option<Instant>,
+    focus_requested_at: Option<Instant>,
     has_focus: bool,
     scanning: bool,
     last_scan: Option<Instant>,
@@ -252,7 +253,8 @@ impl App {
             query_started: None,
             wants_window: visible,
             metrics,
-            requested_at: None,
+            open_requested_at: None,
+            focus_requested_at: None,
             has_focus: false,
             scanning: false,
             last_scan: None,
@@ -288,7 +290,9 @@ impl App {
                 self.notice = None;
                 let refresh = self.refresh_if_stale();
                 self.has_focus = false;
-                self.requested_at = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
+                let now = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
+                self.open_requested_at = now;
+                self.focus_requested_at = now;
                 self.requested_height = window_layout::FULL_HEIGHT;
                 self.resize_pending = false;
                 #[cfg(feature = "dev-tools")]
@@ -656,7 +660,7 @@ impl App {
             }
             Message::Opened(id) if self.window == WindowState::Opening(id) => {
                 self.window = WindowState::Visible(id);
-                if let Some(started) = self.requested_at.take() {
+                if let Some(started) = self.open_requested_at.take() {
                     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                     if self.metrics { println!("[metrics] window open task completed in {elapsed:.2} ms (not first paint)"); }
                     #[cfg(feature = "dev-tools")]
@@ -680,6 +684,16 @@ impl App {
             }
             Message::Focused(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
                 self.has_focus = true;
+                if let Some(started) = self.focus_requested_at.take() {
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    if self.metrics { println!("[metrics] window focus acquired in {elapsed:.2} ms"); }
+                    #[cfg(feature = "dev-tools")]
+                    oml_platform::ipc::record_developer_metrics(|snapshot| {
+                        if snapshot.first_focus_ms.is_none() { snapshot.first_focus_ms = Some(elapsed); }
+                        snapshot.last_focus_ms = Some(elapsed);
+                        snapshot.window_focuses = snapshot.window_focuses.saturating_add(1);
+                    });
+                }
                 if self.is_visible(id) {
                     operation::focus(Id::new(SEARCH_ID))
                 } else {
@@ -702,7 +716,8 @@ impl App {
                     WindowState::Opening(current) | WindowState::Visible(current) if id == current => {
                         self.window = WindowState::Hidden;
                         self.wants_window = false;
-                        self.requested_at = None;
+                        self.open_requested_at = None;
+                        self.focus_requested_at = None;
                     }
                     _ => return Task::none(),
                 }
