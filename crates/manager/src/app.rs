@@ -21,13 +21,13 @@ impl Area {
         match self {
             Self::Preferences => &[Page::General, Page::Appearance, Page::Shortcuts, Page::Search],
             Self::Extensions => &[Page::Discover, Page::Installed, Page::ExtensionUpdates],
-            Self::System => &[Page::Diagnostics, #[cfg(feature = "dev-tools")] Page::Developer, Page::Storage, Page::Updates, Page::About],
+            Self::System => &[Page::Diagnostics, #[cfg(feature = "dev-tools")] Page::Developer, #[cfg(feature = "dev-tools")] Page::Gallery, Page::Storage, Page::Updates, Page::About],
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page { General, Appearance, Shortcuts, Search, Discover, Installed, ExtensionUpdates, PluginDetail, Installation, Diagnostics, Storage, #[cfg(feature = "dev-tools")] Developer, Updates, About }
+pub enum Page { General, Appearance, Shortcuts, Search, Discover, Installed, ExtensionUpdates, PluginDetail, Installation, Diagnostics, Storage, #[cfg(feature = "dev-tools")] Developer, #[cfg(feature = "dev-tools")] Gallery, Updates, About }
 
 impl Page {
     pub fn area(self) -> Area {
@@ -35,7 +35,7 @@ impl Page {
             Self::General | Self::Appearance | Self::Shortcuts | Self::Search => Area::Preferences,
             Self::Discover | Self::Installed | Self::ExtensionUpdates | Self::PluginDetail | Self::Installation => Area::Extensions,
             Self::Diagnostics | Self::Storage | Self::Updates | Self::About => Area::System,
-            #[cfg(feature = "dev-tools")] Self::Developer => Area::System,
+            #[cfg(feature = "dev-tools")] Self::Developer | Self::Gallery => Area::System,
         }
     }
     pub fn label(self) -> &'static str {
@@ -43,7 +43,8 @@ impl Page {
             Self::General => "General", Self::Appearance => "Appearance", Self::Shortcuts => "Shortcuts", Self::Search => "Search",
             Self::Discover => "All", Self::Installed => "Installed", Self::ExtensionUpdates => "Updates", Self::PluginDetail => "Plugin details", Self::Installation => "Local package",
             Self::Diagnostics => "Diagnostics", Self::Storage => "Storage & caches", Self::Updates => "Updates", Self::About => "About",
-            #[cfg(feature = "dev-tools")] Self::Developer => "Developer",
+            #[cfg(feature = "dev-tools")] Self::Developer => "Performance Lab",
+            #[cfg(feature = "dev-tools")] Self::Gallery => "Components",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -51,13 +52,15 @@ impl Page {
             Self::General => "≡", Self::Appearance => "◐", Self::Shortcuts => "⌘", Self::Search => "⌕",
             Self::Discover => "◇", Self::Installed => "▤", Self::ExtensionUpdates => "↻", Self::PluginDetail => "▤", Self::Installation => "↓", Self::Diagnostics => "∿", Self::Storage => "▣", Self::Updates => "↻", Self::About => "ⓘ",
             #[cfg(feature = "dev-tools")] Self::Developer => "⌁",
+            #[cfg(feature = "dev-tools")] Self::Gallery => "▤",
         }
     }
     pub fn heading(self) -> &'static str {
         match self {
-            Self::General => "Make it yours.", Self::Appearance => "Your desktop. Your style.", Self::Shortcuts => "At your fingertips.", Self::Search => "Find things faster.",
-            Self::Discover | Self::Installed | Self::ExtensionUpdates => "Extensions", Self::PluginDetail => "Extension settings", Self::Installation => "Install local package", Self::Diagnostics => "Small by design.", Self::Storage => "Storage & caches", Self::Updates => "Stay up to date.", Self::About => "One More Launcher",
-            #[cfg(feature = "dev-tools")] Self::Developer => "Performance lab",
+            Self::General => "General", Self::Appearance => "Appearance", Self::Shortcuts => "Shortcuts", Self::Search => "Search",
+            Self::Discover | Self::Installed | Self::ExtensionUpdates => "Extensions", Self::PluginDetail => "Extension settings", Self::Installation => "Install local package", Self::Diagnostics => "Diagnostics", Self::Storage => "Storage & caches", Self::Updates => "Updates", Self::About => "About",
+            #[cfg(feature = "dev-tools")] Self::Developer => "Performance Lab",
+            #[cfg(feature = "dev-tools")] Self::Gallery => "Component Gallery",
         }
     }
 }
@@ -88,6 +91,7 @@ pub enum Message {
     ConfirmReset, CancelReset, ResetHistory,
     StartLauncher, StartOnboarding, OnboardingNext, OnboardingBack, FinishOnboarding,
     Saved(Box<Snapshot>, Result<String, String>),
+    #[cfg(feature = "dev-tools")] Gallery(crate::gallery::Interaction),
     #[cfg(feature = "dev-tools")] SampleResources,
     #[cfg(feature = "dev-tools")] RunBenchmark,
     #[cfg(feature = "dev-tools")] DeveloperCopy(bool),
@@ -133,12 +137,14 @@ pub struct App {
     pub package_path: String,
     pub package_preview: Option<Box<Preview>>,
     pub pending_plugin_change: Option<(String, Change)>,
+    #[cfg(feature = "dev-tools")] pub gallery: crate::gallery::State,
     #[cfg(feature = "dev-tools")] pub developer: crate::developer::State,
     pub theme: LauncherTheme,
     pub dark: LauncherTheme,
     pub light: LauncherTheme,
     pub snapshot: Snapshot,
     pub refreshing: bool,
+    pub last_snapshot_at: Option<std::time::Instant>,
     pub saving: bool,
     pub shortcut_input: String,
     pub theme_input: String,
@@ -201,9 +207,10 @@ impl App {
             page, marketplace: marketplace::cached().ok(), marketplace_review: None, marketplace_review_all: false, extension_search: String::new(), marketplace_progress: String::new(),
             marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, build_log_follow: true, build_failure: None, confirm_plugin_defaults: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
             marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
+            #[cfg(feature = "dev-tools")] gallery: Default::default(),
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
-            refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
+            refreshing: true, last_snapshot_at: None, saving: false, shortcut_input: String::new(), theme_input: String::new(),
             confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, start_launcher, finishing_onboarding: false, ipc_error: None, id,
         };
         if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
@@ -226,14 +233,32 @@ impl App {
             self.developer.finish(*benchmark,result.clone());
             return Task::none();
         }
+        #[cfg(feature = "dev-tools")]
+        if self.page == Page::Gallery && self.gallery.dialog && matches!(&message,
+            Message::Navigate(_) | Message::Refresh | Message::FocusNext(_) | Message::CopyBuildLog(_) | Message::Gallery(_))
+            && !matches!(&message, Message::Gallery(crate::gallery::Interaction::Confirm | crate::gallery::Interaction::Expired(_))) {
+            return Task::none();
+        }
         // A confirmation must not allow keyboard or pointer activation of underlying controls.
-        if (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults || self.marketplace_review.is_some() || self.marketplace_review_all) && !matches!(&message,
+        if (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults || self.marketplace_review.is_some() || self.marketplace_review_all || self.confirm_reset || self.marketplace_clear_confirm) && !matches!(&message,
             Message::ConfirmPluginChange(..) | Message::PluginDefaults | Message::CancelDialog |
             Message::MarketplaceInstall(..) | Message::MarketplaceConfirmAll | Message::MarketplaceCancelReview |
+            Message::ResetHistory | Message::CancelReset | Message::MarketplaceConfirmClearCache | Message::MarketplaceCancelClearCache |
             Message::Quit | Message::Closed(_) | Message::Activate(_) | Message::Opened(_) | Message::DismissNotice(..) | Message::DismissCurrentNotice | Message::IpcFailed(_)) {
             return Task::none();
         }
         match message {
+            #[cfg(feature = "dev-tools")]
+            Message::Gallery(interaction) if self.page == Page::Gallery => {
+                let follow = matches!(&interaction, crate::gallery::Interaction::Follow);
+                if let Some(notice) = self.gallery.interact(interaction) {
+                    let transient = notice.is_ok();
+                    self.gallery.notice_generation = self.gallery.notice_generation.wrapping_add(1);
+                    self.gallery.notice = Some(notice);
+                    if transient { return notice_timer(Message::Gallery(crate::gallery::Interaction::Expired(self.gallery.notice_generation))); }
+                }
+                if follow { return iced::widget::operation::snap_to(iced::widget::Id::new(crate::gallery::LOG_ID), iced::widget::scrollable::RelativeOffset::START); }
+            }
             #[cfg(feature = "dev-tools")]
             Message::SampleResources if !self.developer.busy => return self.developer.run(false),
             #[cfg(feature = "dev-tools")]
@@ -241,7 +266,7 @@ impl App {
             #[cfg(feature = "dev-tools")]
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
             Message::RequestPluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail && !self.plugin_dirty() => self.confirm_plugin_defaults = true,
-            Message::CancelDialog => { self.pending_plugin_change = None; self.confirm_plugin_defaults = false; self.marketplace_review = None; self.marketplace_review_all = false; }
+            Message::CancelDialog => { #[cfg(feature = "dev-tools")] { self.gallery.dialog = false; } self.confirm_reset = false; self.marketplace_clear_confirm = false; self.pending_plugin_change = None; self.confirm_plugin_defaults = false; self.marketplace_review = None; self.marketplace_review_all = false; }
             Message::FocusNext(reverse) => return if reverse { iced::widget::operation::focus_previous() } else { iced::widget::operation::focus_next() },
             Message::DismissCurrentNotice => self.notice = None,
             Message::ToggleAdvanced => self.advanced_open = !self.advanced_open,
@@ -455,12 +480,14 @@ impl App {
                 return self.save_plugin_settings();
             }
             Message::Navigate(page) => {
+                #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
                 if self.page == Page::PluginDetail && page != Page::PluginDetail { self.reset_plugin_draft(); }
                 self.marketplace_review = None; self.marketplace_review_all = false; self.marketplace_clear_confirm = false; self.confirm_plugin_defaults = false; self.page = page; self.confirm_reset = false; self.pending_plugin_change = None;
                 return Task::batch([reset_scroll(), self.maybe_refresh_catalogue()]);
             }
             Message::Activate(page) => {
+                #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
                 self.confirm_plugin_defaults = false;
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
                 if self.page == Page::PluginDetail && page != Page::PluginDetail { self.reset_plugin_draft(); }
@@ -537,9 +564,9 @@ impl App {
             Message::ThemeInput(value) if self.editable() => self.theme_input = value,
             Message::SaveShortcut => return self.edit(Edit::Shortcut(self.shortcut_input.clone())),
             Message::SaveTheme => return self.edit(Edit::Theme(self.theme_input.clone())),
-            Message::ConfirmReset if self.editable() => self.confirm_reset = true,
+            Message::ConfirmReset if self.editable() && self.page == Page::Search && matches!(&self.snapshot.connection, Connection::Connected) => self.confirm_reset = true,
             Message::CancelReset => self.confirm_reset = false,
-            Message::ResetHistory if self.editable() && self.confirm_reset => {
+            Message::ResetHistory if self.editable() && self.confirm_reset && self.page == Page::Search && matches!(&self.snapshot.connection, Connection::Connected) => {
                 self.confirm_reset = false;
                 self.saving = true;
                 self.notice = None;
@@ -613,6 +640,7 @@ impl App {
         }
         self.artwork.clear_icons();
         self.snapshot = snapshot;
+        self.last_snapshot_at = Some(std::time::Instant::now());
         self.pending_plugin_change = None;
         self.reset_plugin_draft();
     }
@@ -647,12 +675,7 @@ impl App {
         if !transient_notice(message) { return Task::none(); }
         let generation = self.notice_generation;
         let expected = message.clone();
-        let (send, receive) = oneshot::channel();
-        if std::thread::Builder::new().name("oml-notice".into()).spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(4));
-            let _ = send.send(());
-        }).is_err() { return Task::none(); }
-        Task::perform(async move { let _ = receive.await; }, move |()| Message::DismissNotice(generation, expected.clone()))
+        notice_timer(Message::DismissNotice(generation, expected))
     }
 
     fn reset_plugin_draft(&mut self) {
@@ -668,6 +691,16 @@ impl App {
         operation(move || preferences::save(&expected, edit))
     }
 
+}
+
+/// One-shot expiry shared by real and development-only notifications.
+fn notice_timer(message: Message) -> Task<Message> {
+    let (send, receive) = oneshot::channel();
+    if std::thread::Builder::new().name("oml-notice".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let _ = send.send(());
+    }).is_err() { return Task::none(); }
+    Task::perform(async move { let _ = receive.await; }, move |()| message.clone())
 }
 
 fn marketplace_target(page: Page, selected: Option<&str>, dirty: bool, id: &str) -> bool {
@@ -819,7 +852,8 @@ mod tests {
 
     #[test]
     fn developer_page_is_only_in_opt_in_builds() {
-        assert_eq!(Area::System.pages().iter().any(|page| page.label() == "Developer"), cfg!(feature = "dev-tools"));
+        assert_eq!(Area::System.pages().iter().any(|page| page.label() == "Performance Lab"), cfg!(feature = "dev-tools"));
+        assert_eq!(Area::System.pages().iter().any(|page| page.label() == "Components"), cfg!(feature = "dev-tools"));
     }
     #[test]
     fn every_page_belongs_to_its_navigation_area() {

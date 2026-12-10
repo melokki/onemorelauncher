@@ -1,7 +1,7 @@
 //! Compact Manager controls, independent of the launcher styles.
 use crate::app::Message;
 use iced::{Border, Color, Element, Length};
-use iced::widget::{button, container, text};
+use iced::widget::{button, container, row, text};
 use oml_design_system::Palette;
 
 pub const COMPACT: f32 = 28.0;
@@ -50,4 +50,15 @@ pub fn navigation_style(p: Palette, _: button::Status) -> button::Style {
 pub fn with_tooltip<'a>(content: Element<'a, Message>, label: &'static str, p: Palette) -> Element<'a, Message> {
     iced::widget::tooltip(content, text(label).size(FONT).color(p.foreground), iced::widget::tooltip::Position::Bottom)
         .padding(6).gap(4.0).delay(std::time::Duration::from_millis(450)).style(move |_| p.surface_panel()).into()
+}
+
+/// Shared bounded integer control. Bounds and persistence belong to the caller.
+pub fn stepper(value: i64, decrement: Option<Message>, increment: Option<Message>, p: Palette) -> Element<'static, Message> {
+    let step = |label: &'static str, action: Option<Message>| -> Element<'static, Message> {
+        let allowed = action.is_some();
+        button(text(label).size(17).color(if allowed { p.foreground } else { p.muted }))
+            .padding([4,8]).style(move |_, status| p.result(false,status)).on_press_maybe(action).into()
+    };
+    container(row![step("−",decrement), text(value.to_string()).size(oml_design_system::metrics::BODY), step("+",increment)].spacing(6).align_y(iced::Alignment::Center))
+        .padding(3).style(move |_| p.surface_panel()).into()
 }

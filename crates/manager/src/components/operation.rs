@@ -68,11 +68,15 @@ fn paint(renderer: &mut Renderer, bounds: Rectangle, viewport: &Rectangle, color
 pub const LOG_SCROLL: &str = "manager-operation-log";
 /// Current bounded command output, not an unbounded terminal transcript.
 pub fn console<'a>(output: &'a str, follow: bool, p: Palette) -> Element<'a, Message> {
+    console_for(output,follow,LOG_SCROLL,Message::BuildLogScrolled,Message::FollowBuildLog,p)
+}
+
+pub fn console_for<'a>(output: &'a str, follow: bool, id: &'static str, on_scroll: fn(f32) -> Message, follow_message: Message, p: Palette) -> Element<'a, Message> {
     let mut lines = column![].spacing(3).width(Length::Fill);
     for line in output.lines() {
         let trimmed = line.trim_start();
         let color = if trimmed.starts_with("error") { p.danger } else if trimmed.starts_with("warning") { p.warning }
-            else if trimmed.starts_with("Compiling") || trimmed.starts_with("Finished") { p.success } else { p.foreground };
+            else if trimmed.starts_with("Finished") { p.success } else { p.foreground };
         lines = lines.push(text(line).font(Font::MONOSPACE).size(12).color(color).width(Length::Fill));
     }
     if output.is_empty() { lines = lines.push(text("Waiting for command output…").font(Font::MONOSPACE).size(12).color(p.muted)); }
@@ -80,10 +84,10 @@ pub fn console<'a>(output: &'a str, follow: bool, p: Palette) -> Element<'a, Mes
         .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::default().width(8.0).scroller_width(5.0).margin(2.0)))
         // An end anchor follows appended text by default. Scrolling away from the
         // end leaves the user at their chosen distance from the latest output.
-        .anchor_bottom().id(iced::widget::Id::new(LOG_SCROLL))
-        .on_scroll(|viewport| Message::BuildLogScrolled(viewport.absolute_offset().y));
+        .anchor_bottom().id(iced::widget::Id::new(id))
+        .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y));
     let toolbar = row![text("Command output · latest tail").size(12).color(p.muted).width(Length::Fill),
-        controls::control(if follow { "Following" } else { "Follow output" }, Message::FollowBuildLog, !follow, Variant::Ghost, controls::COMPACT, p),
+        controls::control(if follow { "Following" } else { "Follow output" }, follow_message, !follow, Variant::Ghost, controls::COMPACT, p),
         controls::control("Copy", Message::CopyBuildLog(output.to_owned()), !output.is_empty(), Variant::Outline, controls::COMPACT, p)]
         .spacing(4).align_y(Alignment::Center);
     container(column![toolbar, container(log).padding(8).width(Length::Fill).style(move |_| p.panel())].spacing(5).width(Length::Fill))

@@ -134,6 +134,16 @@ pub fn preference<'a>(title: &'a str, detail: &'a str, control: Element<'a, Mess
     row![labels, control].spacing(16).align_y(Alignment::Center).into()
 }
 
+/// Shared grouped rows. The caller supplies real controls and state.
+pub fn group<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>, p: Palette) -> Element<'a, Message> {
+    let mut body = column![].spacing(7).width(Length::Fill);
+    for (index, row) in rows.into_iter().enumerate() {
+        if index != 0 { body = body.push(container(text("")).height(1).width(Length::Fill).style(move |_| p.divider())); }
+        body = body.push(row);
+    }
+    container(body).padding(10).width(Length::Fill).style(move |_| p.surface_panel()).into()
+}
+
 /// A centred disclosure glyph, cached alongside theme-aware artwork.
 pub fn chevron(artwork: &Artwork, expanded: bool, p: Palette) -> Element<'static, Message> {
     image(artwork.get(if expanded { Art::ChevronUp } else { Art::ChevronDown },p)).width(16).height(16).into()

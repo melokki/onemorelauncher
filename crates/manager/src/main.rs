@@ -1,5 +1,7 @@
 #[cfg(feature = "dev-tools")]
 mod developer;
+#[cfg(feature = "dev-tools")]
+mod gallery;
 mod app;
 mod components;
 mod preferences;

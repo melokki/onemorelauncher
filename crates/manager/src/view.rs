@@ -48,9 +48,14 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         if !visible_in_page { content = content.push(build_failure(app,p)); }
     }
     content = content.push(page_content(app, p));
-    let content = scrollable(content.padding(m::LARGE))
+    let list_page = matches!(app.page, Page::Discover | Page::Installed | Page::ExtensionUpdates);
+    let padding = if list_page { iced::Padding { top: 8.0, right: m::LARGE, bottom: m::LARGE, left: m::LARGE } } else { m::LARGE.into() };
+    let content = scrollable(content.padding(padding))
         .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::default().width(8.0).scroller_width(5.0).margin(2.0)))
         .id(iced::widget::Id::new(crate::app::CONTENT_SCROLL)).height(Length::Fill).width(Length::Fill);
+    let content: Element<'_, Message> = if list_page {
+        column![marketplace_toolbar(app,p).padding(iced::Padding { top: m::LARGE, right: m::LARGE, bottom: 0.0, left: m::LARGE }), content].height(Length::Fill).width(Length::Fill).into()
+    } else { content.into() };
     let status_color = match &app.snapshot.connection {
         Connection::Connected => p.success,
         Connection::Unavailable(_) => p.warning,
@@ -64,20 +69,41 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
     let activity = if app.marketplace_loading { Some("Checking catalogue…") } else if app.marketplace_cancel.is_some() { Some("Building extension…") } else if app.saving { Some("Saving…") } else if app.refreshing { Some("Refreshing…") } else { None };
     if let Some(activity) = activity {
         footer = footer.push(text(activity).size(m::CAPTION).color(p.muted));
-    } else if !matches!(&app.snapshot.connection, Connection::Connected) {
+    } else if list_page {
+        let (label,color) = if app.catalogue_error.is_some() {
+            (if app.marketplace.is_some() { "Using cached catalogue" } else { "Catalogue unavailable" }.to_owned(), p.warning)
+        } else { (app.marketplace.as_ref().map_or_else(|| "Catalogue not checked".into(), |catalogue| catalogue.status_label()), p.muted) };
+        footer = footer.push(text(label).size(m::CAPTION).color(color));
+    } else if app.page == Page::Diagnostics && let Some(checked) = app.last_snapshot_at {
+        let minutes = checked.elapsed().as_secs() / 60;
+        footer = footer.push(text(if minutes == 0 { "Snapshot checked just now".into() } else { format!("Snapshot checked {minutes} min ago") }).size(m::CAPTION).color(p.muted));
+    }
+    #[cfg(feature = "dev-tools")]
+    if activity.is_none() && app.page == Page::Developer && app.developer.busy {
+        footer = footer.push(text("Measuring…").size(m::CAPTION).color(p.muted));
+    }
+    if activity.is_none() && !matches!(&app.snapshot.connection, Connection::Connected) {
         footer = footer.push(controls::control("Reconnect", Message::Refresh, true, Variant::Ghost, controls::COMPACT, p));
     }
     let footer = footer.push(text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(m::CAPTION).color(p.muted));
-    let body: Element<'_, Message> = if area == Area::Extensions { content.into() } else { row![sidebar, content].height(Length::Fill).into() };
+    let body: Element<'_, Message> = if area == Area::Extensions { content } else { row![sidebar, content].height(Length::Fill).into() };
     let layout = column![header, divider(p), body, divider(p), footer].height(Length::Fill).width(Length::Fill);
     let base: Element<'_, Message> = container(layout).height(Length::Fill).width(Length::Fill).style(move |_| p.panel()).into();
     let mut layers = stack([base]);
-    if let Some(result) = &app.notice { layers = layers.push(notice_overlay(result,p)); }
-    if let Some(dialog) = plugin_dialog(app,p).or_else(|| marketplace_dialog(app,p)) { layers = layers.push(dialog); }
+    if let Some(result) = &app.notice { layers = layers.push(notice_overlay(result,Message::DismissCurrentNotice,p)); }
+    #[cfg(feature = "dev-tools")]
+    if app.page == Page::Gallery && app.notice.is_none() && let Some(result) = &app.gallery.notice {
+        layers = layers.push(notice_overlay(result,Message::Gallery(crate::gallery::Interaction::Dismiss),p));
+    }
+    if let Some(dialog) = plugin_dialog(app,p).or_else(|| marketplace_dialog(app,p)).or_else(|| maintenance_dialog(app,p)) { layers = layers.push(dialog); }
+    #[cfg(feature = "dev-tools")]
+    if app.page == Page::Gallery && app.gallery.dialog {
+        layers = layers.push(confirmation_overlay(column![text("Example confirmation").size(20).color(p.foreground), description("This is a preview. No preferences or plugins will be changed.",p), divider(p), row![text("").width(Length::Fill), controls::control("Cancel",Message::CancelDialog,true,Variant::Outline,controls::STANDARD,p), controls::control("Confirm",Message::Gallery(crate::gallery::Interaction::Confirm),true,Variant::Primary,controls::STANDARD,p)].spacing(8)].spacing(12),p));
+    }
     layers.into()
 }
 
-fn notice_overlay(result: &Result<String,String>, p: Palette) -> Element<'_, Message> {
+fn notice_overlay(result: &Result<String,String>, dismiss: Message, p: Palette) -> Element<'_, Message> {
     let (message, symbol, color) = match result {
         Ok(message) if crate::app::transient_notice(message) => (message,"✓",p.success),
         Ok(message) => (message,"!",p.warning),
@@ -85,7 +111,7 @@ fn notice_overlay(result: &Result<String,String>, p: Palette) -> Element<'_, Mes
     };
     let body = column![row![text(symbol).size(18).color(color),
         scrollable(text(message.as_str()).size(m::BODY).color(p.foreground)).height(Length::Shrink).width(Length::Fill),
-        controls::icon("×",Message::DismissCurrentNotice,true,p)].spacing(8).align_y(Alignment::Center)].width(Length::Fill);
+        controls::icon("×",dismiss,true,p)].spacing(8).align_y(Alignment::Center)].width(Length::Fill);
     bottom_right(opaque(container(body).width(360).max_height(160).padding([8,12]).style(move |_| p.surface_panel())))
         .padding(iced::Padding { top: 0.0, right: 20.0, bottom: 48.0, left: 20.0 }).into()
 }
@@ -115,6 +141,16 @@ fn plugin_dialog(app: &App, p: Palette) -> Option<Element<'_, Message>> {
     let confirm_button = controls::control(label, confirm, true, if danger { Variant::Destructive } else { Variant::Primary }, controls::STANDARD, p);
     details = details.push(row![text("").width(Length::Fill),controls::control("Cancel",Message::CancelDialog,true,Variant::Outline,controls::STANDARD,p),confirm_button].spacing(8).align_y(Alignment::Center));
     Some(confirmation_overlay(details, p))
+}
+
+fn maintenance_dialog(app: &App, p: Palette) -> Option<Element<'_, Message>> {
+    let (title, detail, label, confirm, cancel, enabled) = if app.confirm_reset && app.page == Page::Search {
+        ("Clear usage history?", "Permanently clear usage history, including the legacy migration backup.", "Clear history", Message::ResetHistory, Message::CancelReset, app.editable() && matches!(&app.snapshot.connection, Connection::Connected))
+    } else if app.marketplace_clear_confirm && app.page == Page::Storage {
+        ("Clear compilation cache?", "Remove Manager's shared compilation cache. Installed extensions and Cargo's global cache are retained.", "Clear cache", Message::MarketplaceConfirmClearCache, Message::MarketplaceCancelClearCache, !app.saving && !app.refreshing)
+    } else { return None; };
+    Some(confirmation_overlay(column![text(title).size(20).color(p.foreground), description(detail,p), divider(p),
+        row![text("").width(Length::Fill), controls::control("Cancel",cancel,true,Variant::Outline,controls::STANDARD,p), controls::control(label,confirm,enabled,Variant::Destructive,controls::STANDARD,p)].spacing(8).align_y(Alignment::Center)].spacing(12),p))
 }
 
 fn confirmation_overlay(details: Column<'_, Message>, p: Palette) -> Element<'_, Message> {
@@ -180,29 +216,29 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
     let connected = matches!(&app.snapshot.connection, Connection::Connected);
     let layout = match app.page {
         Page::General => column![
-            description("A small utility that fits naturally into your workflow.", p),
+            description("Configure startup and everyday launcher behaviour.", p),
             shortcut_panel(shortcut, p, true),
             section("Desktop integration", p),
-            login_controls(app, p),
-            if matches!(&app.snapshot.connection, Connection::Offline) { action("Start launcher", Message::StartLauncher, editable, p) } else { description(app.snapshot.connection.label(), p) },
-            divider(p),
-            switch("Menu bar / tray icon", "Quick access to the launcher and Manager. You can reopen Manager from the CLI when hidden.", prefs.is_some_and(|v| v.general.show_tray_icon), editable, Edit::Tray, p),
-            section("Behaviour", p),
-            switch("Dismiss on focus loss", "Close search when switching applications.", prefs.is_some_and(|v| v.general.dismiss_on_focus_loss), editable, Edit::Dismiss, p),
+            components::group([
+                login_controls(app, p),
+                components::preference("Launcher", "The background search process.", if matches!(&app.snapshot.connection, Connection::Offline) { controls::control("Start launcher", Message::StartLauncher, editable, Variant::Primary, controls::STANDARD,p) } else { text(app.snapshot.connection.label()).size(m::CAPTION).color(p.muted).into() },p),
+                switch("Menu bar / tray icon", "Quick access to the launcher and Manager. You can reopen Manager from the CLI when hidden.", prefs.is_some_and(|v| v.general.show_tray_icon), editable, Edit::Tray, p),
+                switch("Dismiss on focus loss", "Close search when switching applications.", prefs.is_some_and(|v| v.general.dismiss_on_focus_loss), editable, Edit::Dismiss, p),
+            ],p),
+            section("Setup",p),
+            components::group([components::preference("Welcome setup", "Review the shortcut, theme and startup settings.", controls::control("Replay setup", Message::StartOnboarding, editable, Variant::Outline, controls::STANDARD,p),p)],p),
             description("Changes are saved automatically and applied to the running launcher.", p),
-            divider(p),
-            action("Replay setup", Message::StartOnboarding, editable, p),
         ],
         Page::Appearance => {
             let selected = prefs.map_or("Unavailable", |v| v.appearance.theme.as_str());
             let mut input = text_input("Absolute path to a theme file", &app.theme_input).padding(10).style(move |_, status| p.input(status));
             if editable { input = input.on_input(Message::ThemeInput); }
             column![description("Choose how the launcher and Manager look. Selecting a theme saves it immediately.", p),
-                preference("Saved theme", "Read from config.ron", selected, p),
+                components::group([preference("Saved theme", "Read from config.ron", selected, p)],p),
                 row![theme_card(false, app.dark.palette, p, selected == "forgejo-dark", editable), theme_card(true, app.light.palette, p, selected == "forgejo-light", editable)].spacing(m::MEDIUM),
                 section("Custom themes", p),
                 description("Enter an absolute path to a RON theme (legacy TOML themes also work).", p),
-                row![input, action("Apply theme", Message::SaveTheme, editable && app.theme_input.as_str() != selected, p)].spacing(8).align_y(Alignment::Center),
+                components::group([row![input, controls::control("Apply theme", Message::SaveTheme, editable && app.theme_input.as_str() != selected, Variant::Primary, controls::STANDARD,p)].spacing(8).align_y(Alignment::Center).into()],p),
             ]
         }
         Page::Shortcuts => {
@@ -211,7 +247,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 let enabled = editable && connected;
                 let mut input = text_input("ctrl+shift+space", &app.shortcut_input).padding(10).style(move |_, status| p.input(status));
                 if enabled { input = input.on_input(Message::ShortcutInput); }
-                content = content.push(row![input, action("Apply shortcut", Message::SaveShortcut, enabled && app.shortcut_input.as_str() != shortcut, p)].spacing(8).align_y(Alignment::Center))
+                content = content.push(components::group([row![input, controls::control("Apply shortcut", Message::SaveShortcut, enabled && app.shortcut_input.as_str() != shortcut, Variant::Primary, controls::STANDARD,p)].spacing(8).align_y(Alignment::Center).into()],p))
                     .push(description("Use a combination such as ctrl+shift+space or alt+shift+k. The launcher registers the replacement before releasing the previous shortcut. A CLI override must be removed before editing.", p));
                 if !connected { content = content.push(description("Start the launcher to validate and apply a shortcut.", p)); }
             } else {
@@ -222,15 +258,10 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
         }
         Page::Search => {
             let mut content = column![description("Personalize the ordering of installed applications.", p),
-                switch("Personalized ranking", "Use locally stored recent and frequent application launches.", prefs.is_some_and(|v| v.search.personalized_ranking), editable, Edit::Ranking, p), divider(p),
+                components::group([switch("Personalized ranking", "Use locally stored recent and frequent application launches.", prefs.is_some_and(|v| v.search.personalized_ranking), editable, Edit::Ranking, p)],p),
                 description("Disabling ranking stops new usage recording without deleting existing history. Search queries are not stored in usage history.", p),
                 section("Application usage history", p)];
-            if app.confirm_reset {
-                content = content.push(description("Permanently clear usage history, including the legacy migration backup?", p))
-                    .push(row![action("Cancel", Message::CancelReset, !app.saving, p), action("Clear history", Message::ResetHistory, editable && connected, p)].spacing(8));
-            } else {
-                content = content.push(action("Clear usage history…", Message::ConfirmReset, editable && connected, p));
-            }
+            content = content.push(components::group([components::preference("Clear usage history", "Remove locally stored application launch history.", controls::control("Clear history…", Message::ConfirmReset, editable && connected, Variant::Outline, controls::STANDARD,p),p)],p));
             if !connected { content = content.push(description("Start the launcher to clear history safely.", p)); }
             content
         }
@@ -239,51 +270,58 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
         Page::Installation => local_installation(app, p),
         Page::Storage => {
             let idle = !app.saving && !app.refreshing;
-            let mut rows = column![description("Manage locally compiled plugin artifacts. Installed extensions and Cargo's global cache are retained.", p), action("Clear build cache…", Message::MarketplaceClearCache, idle, p)];
-            if app.marketplace_clear_confirm {
-                rows = rows.push(description("Remove Manager's shared compilation cache?", p)).push(row![action("Cancel", Message::MarketplaceCancelClearCache, idle, p), action("Clear cache", Message::MarketplaceConfirmClearCache, idle, p)].spacing(m::SMALL));
-            }
-            rows
+            column![description("Manage locally compiled plugin artifacts. Installed extensions and Cargo's global cache are retained.", p), components::group([components::preference("Compilation cache", "Remove locally cached build artifacts.", controls::control("Clear cache…", Message::MarketplaceClearCache, idle, Variant::Outline, controls::STANDARD,p),p)],p)]
         }
         Page::Diagnostics => {
-            let mut rows = column![description("Inspect the local connection and saved configuration.", p),
-                preference("Launcher IPC", "Snapshot from the most recent refresh.", app.snapshot.connection.label(), p), divider(p),
-                preference("Renderer", "Shared software-rendered interface", "tiny-skia", p), divider(p),
-                preference("Manager PID", "Separate on-demand process", std::process::id().to_string(), p), divider(p),
-                section("Configuration", p), text(app.snapshot.config_path.as_deref().unwrap_or("Unavailable")).size(m::BODY).color(p.muted),
-                action("Reload configuration", Message::ReloadConfiguration, !app.saving && !app.refreshing && matches!(&app.snapshot.connection, Connection::Connected), p),
+            let mut rows = column![row![container(description("Inspect the local connection and saved configuration.",p)).width(Length::Fill), controls::control("Run checks",Message::Refresh,!app.saving && !app.refreshing,Variant::Outline,controls::STANDARD,p)].spacing(8).align_y(Alignment::Center),
+                section("Current snapshot",p),
+                components::group([
+                    preference("Launcher IPC", "Snapshot from the most recent refresh.", app.snapshot.connection.label(), p),
+                    preference("Renderer", "Shared software-rendered interface", "tiny-skia", p),
+                    preference("Manager PID", "Separate on-demand process", std::process::id().to_string(), p),
+                    preference("Login entry", "Registration only; next-login execution is not verified.", match &app.snapshot.login_entry { Ok(true) => "Present", Ok(false) => "Absent", Err(_) => "Unavailable" },p),
+                ],p),
+                section("Configuration",p),
+                components::group([column![text("Configuration file").size(m::BODY).color(p.foreground),text(app.snapshot.config_path.as_deref().unwrap_or("Unavailable")).size(m::CAPTION).color(p.muted)].spacing(4).into(),
+                    components::preference("Reload configuration", "Apply the current configuration again.",controls::control("Reload", Message::ReloadConfiguration, !app.saving && !app.refreshing && connected,Variant::Outline,controls::STANDARD,p),p)],p),
             ];
+            if app.refreshing { rows = rows.push(operation::indicator(Stage::Preparing,true,p)); }
             if let Connection::Unavailable(error) = &app.snapshot.connection { rows = rows.push(description(error, p)); }
             #[cfg(feature = "dev-tools")]
             { rows = rows.push(action("Open performance lab", Message::Navigate(Page::Developer), true, p)); }
-            rows.push(description("Refresh is manual; no background polling is used.", p))
+            rows.push(description("Checks are manual; no background polling is used.", p))
         }
         #[cfg(feature = "dev-tools")]
         Page::Developer => {
             let state = &app.developer;
             let mut rows = column![description("Developer builds only. On-demand measurements; no polling or telemetry.", p),
                 section("Process resources", p),
-                row![action("Sample resources", Message::SampleResources, !state.busy, p), action("Copy sample", Message::DeveloperCopy(false), !state.resources.is_empty(), p)].spacing(8),
-                text(state.resources.as_str()).size(m::BODY).color(p.foreground), divider(p),
+                components::group([row![controls::control("Sample resources", Message::SampleResources, !state.busy, Variant::Primary, controls::STANDARD,p), controls::control("Copy sample", Message::DeveloperCopy(false), !state.resources.is_empty(), Variant::Outline,controls::STANDARD,p)].spacing(8).into(),
+                    report(&state.resources,"No resource sample yet.",p)],p),
                 section("Synthetic search benchmark", p),
                 description("256 applications, 128 usage entries, 900 samples. Measures filtering, not first paint.", p),
-                row![action("Run benchmark", Message::RunBenchmark, !state.busy, p), action("Copy benchmark", Message::DeveloperCopy(true), !state.benchmark.is_empty(), p)].spacing(8),
-                text(state.benchmark.as_str()).size(m::BODY).color(p.foreground),
+                components::group([row![controls::control("Run benchmark",Message::RunBenchmark,!state.busy,Variant::Primary,controls::STANDARD,p), controls::control("Copy benchmark",Message::DeveloperCopy(true),!state.benchmark.is_empty(),Variant::Outline,controls::STANDARD,p)].spacing(8).into(),
+                    report(&state.benchmark,"No benchmark run yet.",p)],p),
                 description(if state.busy { "Measurement in progress…" } else { "Sample with the launcher hidden, then after opening and closing it. The Manager itself is included separately." }, p)];
+            if state.busy { rows = rows.push(operation::indicator(Stage::Preparing,true,p)); }
             if let Some(catalogue) = &app.marketplace {
-                rows = rows.push(divider(p)).push(section("Marketplace source", p)).push(text(format!("Source: {}", catalogue.revision)).size(m::CAPTION)).push(text(format!("SDK: {}", catalogue.core_revision)).size(m::CAPTION));
+                rows = rows.push(section("Marketplace source", p)).push(components::group([column![text("Source revision").size(m::BODY),text(catalogue.revision.as_str()).size(m::CAPTION).color(p.muted)].spacing(4).into(),column![text("SDK revision").size(m::BODY),text(catalogue.core_revision.as_str()).size(m::CAPTION).color(p.muted)].spacing(4).into()],p));
             }
             rows
         }
-        Page::Updates => empty_state("↻", "Updates, on your terms.", "Launcher self-updates are not available yet. Plugin updates are under Extensions.", p),
-        Page::About => column![text("»").size(64).color(p.accent_bright), description("Local-first. Lightweight. Extensible.", p),
-            preference("Version", "Manager and launcher workspace version", env!("CARGO_PKG_VERSION"), p), divider(p),
-            preference("Interface", "Rust native desktop application", "Iced / tiny-skia", p), divider(p), description("The Manager is a separate executable and terminates when its window is closed.", p)],
+        #[cfg(feature = "dev-tools")]
+        Page::Gallery => crate::gallery::view(app,p),
+        Page::Updates => components::state(&app.artwork, Art::Empty, "Launcher updates", "Self-updates are not available yet. Plugin updates are under Extensions.",p)
+            .push(container(controls::control("Extension updates",Message::Navigate(Page::ExtensionUpdates),true,Variant::Outline,controls::STANDARD,p)).width(Length::Fill).align_x(iced::alignment::Horizontal::Center)),
+        Page::About => column![row![text("»").size(48).color(p.accent_bright),column![text("One More Launcher").size(20).color(p.foreground),description("Local-first. Lightweight. Extensible.",p)].spacing(4)].spacing(12).align_y(Alignment::Center),
+            components::group([preference("Version", "Manager and launcher workspace version", env!("CARGO_PKG_VERSION"), p),
+                preference("Interface", "Rust native desktop application", "Iced / tiny-skia", p)],p),
+            description("The Manager is a separate executable and terminates when its window is closed.", p)],
     };
     layout.spacing(if app.page.area() == Area::Extensions { 10 } else { 16 }).width(Length::Fill).into()
 }
 
-fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
+fn marketplace_toolbar(app: &App, p: Palette) -> Column<'_, Message> {
     let idle = !app.saving && !app.refreshing;
     let updates = app.update_count();
     let toolbar = row![text("Extensions").size(24).color(p.foreground).width(Length::Fill),
@@ -295,9 +333,14 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
         text("").width(Length::Fill),
         if updates > 1 && app.page == Page::ExtensionUpdates { action("Update all…", Message::MarketplaceUpdateAll, idle, p) } else { text("").into() }]
         .align_y(Alignment::Center).spacing(4);
-    let mut content = column![toolbar];
-    content = content.push(text_input("Search extensions…", &app.extension_search).on_input(Message::ExtensionSearch).padding(8).style(move |_, status| p.input(status)))
-        .push(tabs).push(divider(p));
+    column![toolbar].push(text_input("Search extensions…", &app.extension_search).on_input(Message::ExtensionSearch).padding(8).style(move |_, status| p.input(status)))
+        .push(tabs).push(divider(p)).spacing(10).width(Length::Fill)
+}
+
+fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
+    let idle = !app.saving && !app.refreshing;
+    let updates = app.update_count();
+    let mut content = column![].width(Length::Fill);
     if app.refreshing && app.snapshot.plugins.is_err() {
         return content.push(components::state(&app.artwork, Art::Loading, "Loading extensions", "Reading your installed extensions.", p));
     }
@@ -372,8 +415,6 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
         content = content.push(row![text(if app.marketplace.is_some() { "Refresh failed · Showing saved catalogue" } else { "Catalogue refresh failed" }).size(m::CAPTION).color(p.warning).width(Length::Fill),
             action(if app.build_logs_open { "Hide details" } else { "Details" },Message::ToggleBuildLogs,app.marketplace_cancel.is_none() && app.build_failure.is_none(),p)].align_y(Alignment::Center));
         if app.build_logs_open && app.marketplace_cancel.is_none() && app.build_failure.is_none() { content = content.push(operation::console(error, app.build_log_follow, p)); }
-    } else if let Some(catalogue) = &app.marketplace {
-        content = content.push(text(catalogue.status_label()).size(m::CAPTION).color(p.muted));
     }
     if app.build_failure.is_some() { content = content.push(build_failure(app,p)); }
     content
@@ -474,9 +515,8 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     if let Err(error) = &entry.enabled { content = content.push(text(error.as_str()).color(p.danger)); }
     if entry.values.is_ok() {
         if !manifest.settings.is_empty() {
-            let mut preferences = column![].spacing(7);
-            for (index,field) in manifest.settings.iter().enumerate() {
-                if index > 0 { preferences = preferences.push(divider(p)); }
+            let mut preferences = Vec::new();
+            for field in &manifest.settings {
                 let raw = app.plugin_draft.get(&field.id).map(String::as_str).unwrap_or_default();
                 let setting = |value: String| Message::PluginSetting(entry.id.clone(),field.id.clone(),value);
                 let control: Element<'_, Message> = match &field.kind {
@@ -487,11 +527,8 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                     }
                     Kind::Integer { min, max } if max.saturating_sub(*min) <= 100 => {
                         let current = raw.parse::<i64>().unwrap_or(*min).clamp(*min,*max);
-                        let step = |label: &'static str, next: String, allowed: bool| -> Element<'static, Message> { button(text(label).size(17).color(if allowed { p.foreground } else { p.muted }))
-                            .padding([4,8]).style(move |_,status| p.result(false,status)).on_press_maybe(allowed.then(|| setting(next))).into() };
-                        container(row![step("−",current.saturating_sub(1).to_string(),discrete && current > *min),
-                            text(current.to_string()).size(m::BODY), step("+",current.saturating_add(1).to_string(),discrete && current < *max)].spacing(6).align_y(Alignment::Center))
-                            .padding(3).style(move |_| p.surface_panel()).into()
+                        controls::stepper(current, (discrete && current > *min).then(|| setting(current.saturating_sub(1).to_string())),
+                            (discrete && current < *max).then(|| setting(current.saturating_add(1).to_string())),p)
                     }
                     Kind::Select { options } if options.len() <= 2 && options.iter().all(|option| option.len() <= 12) => {
                         let mut choices = row![].spacing(2);
@@ -518,10 +555,10 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                         column![input,text(hint).size(m::CAPTION).color(p.muted)].spacing(3).into()
                     }
                 };
-                preferences = preferences.push(components::preference(field.label.as_str(),field.description.as_str(),control,p));
+                preferences.push(components::preference(field.label.as_str(),field.description.as_str(),control,p));
             }
             content = content.push(text("Preferences").size(16).color(p.foreground))
-                .push(container(preferences).padding(10).width(Length::Fill).style(move |_| p.surface_panel()));
+                .push(components::group(preferences,p));
             let mut tools = row![text("").width(Length::Fill)].spacing(6).align_y(Alignment::Center);
             if dirty && !app.saving {
                 tools = tools.push(action("Discard", Message::DiscardPluginDraft, editable, p)).push(extension_action("Apply",Message::SavePluginSettings,editable,p));
@@ -606,7 +643,7 @@ fn onboarding(app: &App, step: usize, p: Palette) -> Element<'_, Message> {
                 description("You can add custom themes in Appearance settings later.", p)]
         }
         _ => column![text("Ready when you are.").size(32), description("Keep the launcher ready, without keeping Manager open.", p), login_controls(app, p), divider(p),
-            description("Extensions are optional. The marketplace will be available in a later release.", p),
+            description("Extensions are optional. Discover and install them in the Extensions section.", p),
             if matches!(&app.snapshot.connection, Connection::Offline) { action("Start launcher", Message::StartLauncher, ready, p) } else { description(app.snapshot.connection.label(), p) }],
     };
     let mut body = body.spacing(20).padding(28).width(Length::Fill);
@@ -637,12 +674,11 @@ fn description<'a>(value: &'a str, p: Palette) -> Element<'a, Message> {
 }
 
 fn section(value: &'static str, p: Palette) -> Element<'static, Message> {
-    text(value).size(15).color(p.accent_bright).into()
+    text(value).size(16).color(p.foreground).into()
 }
 
 fn preference<'a>(title: &'static str, detail: &'static str, value: impl Into<String>, p: Palette) -> Element<'a, Message> {
-    row![column![text(title).size(15).color(p.foreground), text(detail).size(m::CAPTION).color(p.muted)].spacing(4).width(Length::Fill),
-        text(value.into()).size(m::BODY).color(p.secondary)].spacing(12).align_y(Alignment::Center).into()
+    components::preference(title,detail,text(value.into()).size(m::BODY).color(p.foreground).into(),p)
 }
 
 fn action(label: &'static str, message: Message, enabled: bool, p: Palette) -> Element<'static, Message> {
@@ -657,8 +693,7 @@ fn switch(title: &'static str, detail: &'static str, value: bool, enabled: bool,
     edit: fn(bool) -> Edit, p: Palette) -> Element<'static, Message> {
     let mut control = toggler(value);
     if enabled { control = control.on_toggle(move |value| Message::Edit(edit(value))); }
-    row![column![text(title).size(15).color(p.foreground), text(detail).size(m::CAPTION).color(p.muted)].spacing(4).width(Length::Fill), control]
-        .spacing(12).align_y(Alignment::Center).into()
+    components::preference(title,detail,control.into(),p)
 }
 
 fn shortcut_panel<'a>(shortcut: &str, p: Palette, link: bool) -> Element<'a, Message> {
@@ -677,10 +712,12 @@ fn theme_card(light: bool, sample: Palette, p: Palette, selected: bool, enabled:
         container(text("»  Ghostty").size(m::BODY).color(sample.selection_text)).padding(8).width(Length::Fill).style(move |_| iced::widget::container::Style::default().background(sample.selection)),
         text("    Firefox").size(m::BODY).color(sample.foreground),
     ].spacing(6)).padding(10).width(Length::Fill).style(move |_| sample.panel());
-    button(column![preview, text(match (light, selected) { (true, true) => "Forgejo Light · Active", (false, true) => "Forgejo Dark · Active", (true, false) => "Forgejo Light", (false, false) => "Forgejo Dark" }).size(m::CAPTION).color(p.foreground)].spacing(10))
-        .padding(10).width(Length::Fill).style(move |_, status| p.result(selected, status)).on_press_maybe((enabled && !selected).then(|| Message::Edit(Edit::Theme(if light { "forgejo-light" } else { "forgejo-dark" }.into())))).into()
+    button(column![preview, row![text(if light { "Forgejo Light" } else { "Forgejo Dark" }).size(m::BODY).color(p.foreground).width(Length::Fill),text(if selected { "✓ Active" } else { "" }).size(m::CAPTION).color(p.accent_bright)].align_y(Alignment::Center)].spacing(10))
+        .padding(10).width(Length::Fill).style(move |_, status| { let mut style = controls::style(p, Variant::Outline,status); if selected { style.border.color = p.accent; style.background = Some(p.surface.into()); } style }).on_press_maybe((enabled && !selected).then(|| Message::Edit(Edit::Theme(if light { "forgejo-light" } else { "forgejo-dark" }.into())))).into()
 }
 
-fn empty_state(icon: &'static str, title: &'static str, detail: &'static str, p: Palette) -> Column<'static, Message> {
-    column![container(column![text(icon).size(48).color(p.accent_bright), text(title).size(22).color(p.foreground), description(detail, p)].spacing(m::MEDIUM)).width(Length::Fill).padding(m::LARGE).style(move |_| p.surface_panel())]
+#[cfg(feature = "dev-tools")]
+fn report<'a>(value: &'a str, empty: &'static str,p: Palette) -> Element<'a, Message> {
+    container(text(if value.is_empty() { empty } else { value }).font(iced::Font::MONOSPACE).size(m::CAPTION).color(if value.is_empty() { p.muted } else { p.foreground }).width(Length::Fill))
+        .padding(10).width(Length::Fill).style(move |_| p.panel()).into()
 }

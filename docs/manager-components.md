@@ -33,3 +33,27 @@ Extension rows and preferences use tighter spacing; the plugin header includes i
 - Verify catalogue age after opening, refreshing, and reopening with an old cache. Inspect both themes and a narrower window. Verify footer, toast, menu, and dialog do not overlap or unexpectedly scroll.
 
 Unit tests cover persistent menu state reconciliation, disabled-action traversal, catalogue age boundaries and the allowed Marketplace review targets. They do not assert rendered pixels. Actual tiny-skia rendering requires a native smoke test; the component gallery and automated screenshot harness are deferred. Menu glyphs are retained for now to avoid adding another icon rendering path in the stabilization patch.
+
+## Batch 20.8 — design unification
+
+The Extensions interface is the reference for Manager's visual language. Preferences, System and plugin settings share semantic palette values, preference rows, grouped surfaces, control variants and confirmation overlays. Keep the existing persistence and operation handlers separate from the views.
+
+### Status and scrolling
+
+The Extensions list toolbar stays above the scrollable list. The footer shows catalogue freshness for All, Installed and Updates; an active operation takes precedence. A failed refresh identifies the saved catalogue as cached, or reports catalogue unavailability. Full errors remain available in the page. Relative timestamps are evaluated on ordinary redraws rather than a polling subscription.
+
+Diagnostics shows the age of the locally loaded snapshot, not an assertion that the process is still responding. Use Run checks for a new snapshot.
+
+### Component Gallery
+
+In a build with `dev-tools`, open **System → Components**. The gallery demonstrates the same buttons, preference groups, stepper, menu, accordion, confirmation overlay, toast, progress indicator, command console and illustration used by the Manager. Example preferences, notices and log scroll positions are independent of real settings and builds. Copy output copies sample text only. Progress animation is opt-in and stops when leaving the gallery. No real plugin operations are performed there.
+
+Both Performance Lab and the Component Gallery are omitted at compile time in ordinary builds. To inspect dark and light rendering, select the desired theme in Appearance and return to the gallery. Test keyboard navigation and overlays at the minimum window size as well as the default size.
+
+### Regression checks
+
+- Exercise all three Extensions filters with a long list or expanded build console; the toolbar should not scroll away.
+- Refresh the catalogue with and without a connection; check footer status and retained error details.
+- Check the normal preference save paths, shortcut validation, login entry repair and theme loading. Cancel destructive dialogs with Escape and by clicking outside.
+- Run a resource sample and benchmark from Performance Lab; copy both outputs.
+- Test gallery controls and notification dismissal without changing a real preference or plugin. Confirm ordinary builds do not expose either development page.
