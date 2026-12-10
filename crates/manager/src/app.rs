@@ -1,3 +1,4 @@
+use crate::local_plugins::{self, Change, Preview};
 use crate::preferences::{self, Edit};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::{Size, Subscription, Task, window};
@@ -69,6 +70,8 @@ impl Connection {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
+    RequestPluginChange(String, Change), CancelPluginChange, ConfirmPluginChange(String, Change),
     SelectPlugin(String), PluginSetting(String, String, String), PluginDefaults, SavePluginSettings,
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh,
     Refreshed(Box<Snapshot>), IpcFailed(String),
@@ -98,6 +101,9 @@ pub struct App {
     pub page: Page,
     pub selected_plugin: Option<String>,
     pub plugin_draft: crate::plugin_settings::Draft,
+    pub package_path: String,
+    pub package_preview: Option<Box<Preview>>,
+    pub pending_plugin_change: Option<(String, Change)>,
     #[cfg(feature = "dev-tools")] pub developer: crate::developer::State,
     pub theme: LauncherTheme,
     pub dark: LauncherTheme,
@@ -156,7 +162,7 @@ impl App {
         let dark = LauncherTheme::dark().expect("bundled theme tested");
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
-            page, selected_plugin: None, plugin_draft: Default::default(), theme: dark.clone(), dark, light,
+            page, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
             refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
@@ -176,7 +182,46 @@ impl App {
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
             #[cfg(feature = "dev-tools")]
             Message::DeveloperFinished(benchmark, result) => self.developer.finish(benchmark, result),
+            Message::PackagePath(path) if !self.saving && !self.refreshing && self.page == Page::Installation => {
+                self.package_path = path;
+                self.package_preview = None;
+                self.notice = None;
+            }
+            Message::InspectPackage if !self.saving && !self.refreshing && self.page == Page::Installation => {
+                self.saving = true;
+                self.package_preview = None;
+                self.notice = None;
+                return inspect_package(self.package_path.clone());
+            }
+            Message::PackageInspected(result) => {
+                self.saving = false;
+                match result {
+                    Ok(preview) => self.package_preview = Some(preview),
+                    Err(error) => self.notice = Some(Err(error)),
+                }
+                if self.close_pending { return iced::exit(); }
+            }
+            Message::InstallPackage if !self.saving && !self.refreshing && self.page == Page::Installation => {
+                let Some(preview) = self.package_preview.take() else { return Task::none(); };
+                self.selected_plugin = Some(preview.manifest.id.clone());
+                self.page = Page::Installed;
+                self.saving = true;
+                self.notice = None;
+                return operation(move || local_plugins::install_for_user(&preview));
+            }
+            Message::RequestPluginChange(id, change) if !self.saving && !self.refreshing && self.page == Page::Installed && self.selected_plugin.as_ref() == Some(&id) => {
+                self.pending_plugin_change = Some((id, change));
+            }
+            Message::CancelPluginChange => self.pending_plugin_change = None,
+            Message::ConfirmPluginChange(id, change) if !self.saving && !self.refreshing && self.page == Page::Installed && self.selected_plugin.as_ref() == Some(&id) && self.pending_plugin_change.as_ref() == Some(&(id.clone(), change)) => {
+                let Some(manifest) = self.plugin_entry().and_then(|entry| entry.manifest.as_ref().ok()).cloned() else { return Task::none(); };
+                self.pending_plugin_change = None;
+                self.saving = true;
+                self.notice = None;
+                return operation(move || local_plugins::change_for_user(&manifest, change));
+            }
             Message::SelectPlugin(id) if !self.saving && !self.refreshing => {
+                self.pending_plugin_change = None;
                 self.selected_plugin = Some(id);
                 self.reset_plugin_draft();
                 self.notice = None;
@@ -203,11 +248,12 @@ impl App {
                     Err(error) => self.notice = Some(Err(error)),
                 }
             }
-            Message::Navigate(page) => { self.page = page; self.confirm_reset = false; }
+            Message::Navigate(page) => { self.page = page; self.confirm_reset = false; self.pending_plugin_change = None; }
             Message::Activate(page) => {
                 if page == Page::Discover && !self.saving { self.onboarding = None; }
                 self.page = page;
                 self.confirm_reset = false;
+                self.pending_plugin_change = None;
                 return Task::batch([window::minimize(self.id, false), window::gain_focus(self.id)]);
             }
             Message::Opened(id) if id == self.id => return window::gain_focus(id),
@@ -294,6 +340,7 @@ impl App {
             self.theme_input = prefs.appearance.theme.clone();
         }
         self.snapshot = snapshot;
+        self.pending_plugin_change = None;
         self.reset_plugin_draft();
     }
 
@@ -315,6 +362,17 @@ impl App {
         operation(move || preferences::save(&expected, edit))
     }
 
+}
+
+fn inspect_package(path: String) -> Task<Message> {
+    let (sender, receiver) = oneshot::channel();
+    match std::thread::Builder::new().name("oml-package-inspect".into()).spawn(move || {
+        let result = local_plugins::inspect(std::path::Path::new(path.trim())).map(Box::new).map_err(|e| e.to_string());
+        let _ = sender.send(result);
+    }) {
+        Ok(_) => Task::perform(async move { receiver.await.unwrap_or_else(|_| Err("Inspection worker stopped".into())) }, Message::PackageInspected),
+        Err(error) => Task::done(Message::PackageInspected(Err(error.to_string()))),
+    }
 }
 
 fn operation(work: impl FnOnce() -> Result<String, String> + Send + 'static) -> Task<Message> {

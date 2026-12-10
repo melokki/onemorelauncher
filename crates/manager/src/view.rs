@@ -125,10 +125,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
         }
         Page::Discover => empty_state("◇", "A smaller launcher. More possibilities.", "The official plugin catalogue is not connected yet. Optional Rust plugins will be available when the plugin SDK and distribution system are ready.", p),
         Page::Installed => plugin_settings(app, p),
-        Page::Installation => column![description("The future installer will support both verified binary packages and local source builds.", p),
-            preference("Precompiled package", "Install without a compiler or external language runtime.", "Planned", p), divider(p),
-            preference("Build from source", "Inspect a pinned Rust source revision, then compile locally.", "Planned", p), divider(p),
-            description("No repository downloads or builds are performed by this version.", p)],
+        Page::Installation => local_installation(app, p),
         Page::Diagnostics => {
             let mut rows = column![description("Inspect the local connection and saved configuration.", p),
                 preference("Launcher IPC", "Snapshot from the most recent refresh.", app.snapshot.connection.label(), p), divider(p),
@@ -162,20 +159,41 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
     layout.spacing(16).width(Length::Fill).into()
 }
 
+fn local_installation(app: &App, p: Palette) -> Column<'_, Message> {
+    let editable = !app.saving && !app.refreshing;
+    let mut input = text_input("Absolute path to the staged package folder", &app.package_path).padding(10).style(move |_, status| p.input(status));
+    if editable { input = input.on_input(Message::PackagePath); }
+    let mut content = column![description("Install a local package containing plugin.ron and its executable. Installation never executes the plugin.", p),
+        section("Local package", p), input,
+        action("Inspect package", Message::InspectPackage, editable && !app.package_path.trim().is_empty(), p)];
+    if let Some(preview) = &app.package_preview {
+        let manifest = &preview.manifest;
+        content = content.push(divider(p)).push(text(manifest.name.as_str()).size(20).color(p.foreground))
+            .push(description(manifest.description.as_str(), p))
+            .push(text(format!("{} · {} · {} bytes", manifest.id, manifest.version, preview.bytes)).size(m::BODY))
+            .push(text(format!("Publisher (self-declared): {}", manifest.publisher)).size(m::BODY))
+            .push(text(format!("Requested capabilities: {:?}", manifest.capabilities)).size(m::BODY))
+            .push(description("Local, unverified package. Native plugins run with your account permissions. Install disabled, then explicitly enable only code you trust.", p))
+            .push(action("Install disabled", Message::InstallPackage, editable, p));
+    }
+    content.push(divider(p)).push(description("Remote downloads, signed packages and source compilation are not available yet.", p))
+}
+
 fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     use oml_plugin_sdk::settings::Kind;
-    let mut content = column![description("Configure locally registered plugins without starting them. Installation and enablement are separate.", p)];
+    use crate::local_plugins::Change;
+    let mut content = column![description("Manage local plugins without starting them. Installation and enablement are separate.", p)];
     let entries = match &app.snapshot.plugins {
         Ok(entries) => entries,
         Err(error) => return content.push(text(error.as_str()).color(p.danger)),
     };
     if entries.is_empty() {
-        return empty_state("▤", "A clean slate.", "No local plugin packages found. The installer will arrive in a later batch.", p);
+        return empty_state("▤", "A clean slate.", "No local plugin packages found. Open Installation to add one.", p).push(action("Install local package", Message::Navigate(Page::Installation), !app.saving && !app.refreshing, p));
     }
     let editable = !app.saving && !app.refreshing;
     for entry in entries {
         let label = match &entry.manifest {
-            Ok(manifest) => format!("{} · {}", manifest.name, manifest.version),
+            Ok(manifest) => format!("{} · {} · {}", manifest.name, manifest.version, match &entry.enabled { Ok(true) => "Enabled", Ok(false) => "Disabled", Err(_) => "Approval unavailable" }),
             Err(_) => format!("{} · Invalid package", entry.id),
         };
         let selected = app.selected_plugin.as_ref() == Some(&entry.id);
@@ -188,12 +206,28 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
         Ok(manifest) => manifest,
         Err(error) => return content.push(text(error.as_str()).color(p.danger)),
     };
+    content = content.push(divider(p)).push(text(manifest.name.as_str()).size(20).color(p.foreground))
+        .push(description(manifest.description.as_str(), p))
+        .push(text(format!("Publisher (self-declared): {} · {:?}", manifest.publisher, manifest.lifecycle)).size(m::BODY))
+        .push(text(format!("Requested capabilities: {:?}", manifest.capabilities)).size(m::BODY));
+    if let Err(error) = &entry.enabled { content = content.push(text(error.as_str()).color(p.danger)); }
+    if let Some((id, change)) = app.pending_plugin_change.as_ref().filter(|(id, _)| id == &entry.id) {
+            let warning = match change {
+                Change::Enable => "Allow this native executable to run with your user permissions and grant all listed host capabilities? This is not a sandbox.",
+                Change::Disable => "Revoke approval for new queries and host actions? Dismiss an existing plugin view to cancel its work.",
+                Change::Uninstall => "Remove this local executable and manifest? Settings are retained.",
+            };
+            content = content.push(description(warning, p)).push(row![action("Cancel", Message::CancelPluginChange, editable, p), action("Confirm", Message::ConfirmPluginChange(id.clone(), *change), editable, p)].spacing(8));
+    } else {
+        let enabled = matches!(&entry.enabled, Ok(true));
+        let (label, change) = if enabled { ("Disable", Change::Disable) } else { ("Enable…", Change::Enable) };
+        content = content.push(row![action(label, Message::RequestPluginChange(entry.id.clone(), change), editable && entry.enabled.is_ok(), p),
+            action("Uninstall…", Message::RequestPluginChange(entry.id.clone(), Change::Uninstall), editable && entry.enabled.is_ok(), p)].spacing(8));
+    }
     let values = match &entry.values {
         Ok(values) => values,
         Err(error) => return content.push(text(error.as_str()).color(p.danger)).push(description("Existing settings were not overwritten. Review the file and manifest before retrying.", p)),
     };
-    content = content.push(divider(p)).push(text(manifest.name.as_str()).size(20).color(p.foreground))
-        .push(description(manifest.description.as_str(), p));
     if manifest.settings.is_empty() { return content.push(description("This plugin declares no settings.", p)); }
     for field in &manifest.settings {
         let raw = app.plugin_draft.get(&field.id).map(String::as_str).unwrap_or_default();

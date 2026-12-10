@@ -1,4 +1,5 @@
 //! Static package inspection and host-owned settings. No plugin execution.
+pub mod approvals;
 use oml_plugin_sdk::{manifest::{Manifest, valid_id}, settings::{Values, resolve}};
 use oml_config::{Paths, read_private, write_atomic, encode, decode};
 use serde::{Deserialize, Serialize};

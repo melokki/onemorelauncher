@@ -112,3 +112,7 @@ check-dev:
 # Static schema and private settings persistence.
 test-plugin-settings:
     cargo test -p oml-plugin-sdk -p oml-plugin-config
+
+# Local package lifecycle without GUI or plugin execution.
+test-plugin-management:
+    cargo test -p one-more-launcher-manager local_plugins::tests

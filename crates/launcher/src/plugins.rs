@@ -2,45 +2,23 @@
 //! cancelled, and the newest pending query replaces all intermediate queries.
 use crate::app::Message;
 use iced::{Task, futures::channel::oneshot};
-use oml_config::{Paths, read_private};
+use oml_config::Paths;
+use oml_plugin_config::approvals::Approvals;
 use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
     manifest::{Activation, Capability, valid_id},
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult},
 };
-use serde::Deserialize;
 use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
 
 const LIMIT: u16 = 6;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Approvals {
-    version: u32,
-    plugins: Vec<Grant>,
-}
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Grant {
-    id: String,
-    version: String,
-    capabilities: Vec<Capability>,
-}
-
 fn approval(paths: &Paths, package: &Package) -> Result<Approval, String> {
-    let content = read_private(&paths.config.join("plugin-approvals.ron"))
-        .map_err(|error| format!("Plugin approval unavailable: {error}"))?;
-    if content.len() > 64 * 1024 { return Err("Plugin approval file too large".into()); }
-    let approvals: Approvals = oml_config::decode(&content).map_err(|error| error.to_string())?;
-    if approvals.version != 1 || approvals.plugins.len() > 256 { return Err("Unsupported plugin approval file".into()); }
-    let mut matching = approvals.plugins.into_iter().filter(|grant| grant.id == package.manifest().id);
-    let grant = matching.next().ok_or("Plugin is not enabled")?;
-    if matching.next().is_some() || grant.version != package.manifest().version {
-        return Err("Plugin approval is ambiguous or for another version".into());
-    }
-    Ok(Approval { enabled: true, capabilities: grant.capabilities })
+    let approvals = Approvals::load(paths).map_err(|error| error.to_string())?;
+    let capabilities = approvals.capabilities(package.manifest()).ok_or("Plugin is not enabled for this version")?;
+    Ok(Approval { enabled: true, capabilities })
 }
 
 pub fn validate_activation(value: &PluginActivation) -> Result<(), String> {

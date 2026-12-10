@@ -3,6 +3,7 @@ mod developer;
 mod app;
 mod preferences;
 mod plugin_settings;
+mod local_plugins;
 mod startup;
 mod view;
 

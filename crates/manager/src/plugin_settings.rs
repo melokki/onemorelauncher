@@ -1,6 +1,6 @@
 //! Manager-side presentation model for static plugin settings.
 use oml_config::Paths;
-use oml_plugin_config::{discover, load_settings, save_settings};
+use oml_plugin_config::{discover, load_settings, save_settings, approvals::Approvals};
 use oml_plugin_sdk::{manifest::Manifest, settings::{Kind, Value, Values, resolve}};
 use std::collections::BTreeMap;
 
@@ -9,13 +9,15 @@ pub struct Entry {
     pub id: String,
     pub manifest: Result<Manifest, String>,
     pub values: Result<Values, String>,
+    pub enabled: Result<bool, String>,
 }
 
 pub fn inspect(paths: &Paths) -> Result<Vec<Entry>, String> {
+    let approvals = Approvals::load(paths).map_err(|e| e.to_string());
     discover(&paths.config.join("plugins")).map_err(|e| e.to_string()).map(|entries| {
         entries.into_iter().map(|(id, package)| match package {
-            Ok(package) => Entry { id, values: load_settings(paths, package.manifest()).map_err(|e| e.to_string()), manifest: Ok(package.manifest().clone()) },
-            Err(error) => Entry { id, manifest: Err(error.to_string()), values: Err("Invalid package".into()) },
+            Ok(package) => Entry { id, values: load_settings(paths, package.manifest()).map_err(|e| e.to_string()), enabled: approvals.as_ref().map(|a| a.capabilities(package.manifest()).is_some()).map_err(Clone::clone), manifest: Ok(package.manifest().clone()) },
+            Err(error) => Entry { id, manifest: Err(error.to_string()), values: Err("Invalid package".into()), enabled: Err("Invalid package".into()) },
         }).collect()
     })
 }
