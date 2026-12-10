@@ -223,8 +223,9 @@ impl App {
             return Task::none();
         }
         // A confirmation must not allow keyboard or pointer activation of underlying controls.
-        if (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults) && !matches!(&message,
+        if (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults || self.marketplace_review.is_some() || self.marketplace_review_all) && !matches!(&message,
             Message::ConfirmPluginChange(..) | Message::PluginDefaults | Message::CancelDialog |
+            Message::MarketplaceInstall(..) | Message::MarketplaceConfirmAll | Message::MarketplaceCancelReview |
             Message::Quit | Message::Closed(_) | Message::Activate(_) | Message::Opened(_) | Message::DismissNotice(..) | Message::DismissCurrentNotice | Message::IpcFailed(_)) {
             return Task::none();
         }
@@ -236,7 +237,7 @@ impl App {
             #[cfg(feature = "dev-tools")]
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
             Message::RequestPluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail && !self.plugin_dirty() => self.confirm_plugin_defaults = true,
-            Message::CancelDialog => { self.pending_plugin_change = None; self.confirm_plugin_defaults = false; }
+            Message::CancelDialog => { self.pending_plugin_change = None; self.confirm_plugin_defaults = false; self.marketplace_review = None; self.marketplace_review_all = false; }
             Message::FocusNext(reverse) => return if reverse { iced::widget::operation::focus_previous() } else { iced::widget::operation::focus_next() },
             Message::DismissCurrentNotice => self.notice = None,
             Message::ToggleAdvanced => self.advanced_open = !self.advanced_open,
@@ -275,9 +276,8 @@ impl App {
                 if self.close_pending { return iced::exit(); }
             }
             Message::ExtensionSearch(query) => self.extension_search = query,
-            Message::MarketplaceSelect(id) if !self.saving && !self.refreshing && self.page.area() == Area::Extensions => {
+            Message::MarketplaceSelect(id) if !self.saving && !self.refreshing && self.marketplace_target(&id) => {
                 if self.marketplace.as_ref().is_some_and(|c| c.offers.iter().any(|o| o.manifest.id == id)) {
-                    if self.page == Page::PluginDetail { self.page = self.detail_origin; }
                     self.marketplace_review_all = false;
                     self.marketplace_review = Some(id);
                     self.marketplace_clear_confirm = false;
@@ -285,7 +285,7 @@ impl App {
                 }
             }
             Message::MarketplaceCancelReview => { self.marketplace_review = None; self.marketplace_review_all = false; }
-            Message::MarketplaceInstall(id, enable) if !self.saving && !self.refreshing && matches!(self.page, Page::Discover | Page::Installed | Page::ExtensionUpdates) && self.marketplace_review.as_ref() == Some(&id) => {
+            Message::MarketplaceInstall(id, enable) if !self.saving && !self.refreshing && self.marketplace_target(&id) && self.marketplace_review.as_ref() == Some(&id) => {
                 let Some(catalogue) = self.marketplace.clone() else { return Task::none(); };
                 let Some(offer) = catalogue.offers.iter().find(|offer| offer.manifest.id == id) else { return Task::none(); };
                 let Ok(entries) = &self.snapshot.plugins else { return Task::none(); };
@@ -307,11 +307,9 @@ impl App {
                     Message::MarketplaceFinished(Box::new(read_snapshot()), result)
                 });
             }
-            Message::MarketplaceUpdateAll if !self.saving && !self.refreshing && self.update_count() > 0 => {
+            Message::MarketplaceUpdateAll if !self.saving && !self.refreshing && self.page == Page::ExtensionUpdates && self.update_count() > 0 => {
                 self.marketplace_review = None;
                 self.marketplace_review_all = true;
-                self.extension_search.clear();
-                self.page = Page::ExtensionUpdates;
             }
             Message::MarketplaceConfirmAll if !self.saving && !self.refreshing && self.marketplace_review_all => {
                 let Some(catalogue) = self.marketplace.clone() else { return Task::none(); };
@@ -538,6 +536,10 @@ impl App {
         Task::none()
     }
 
+    fn marketplace_target(&self, id: &str) -> bool {
+        marketplace_target(self.page, self.selected_plugin.as_deref(), self.plugin_dirty(), id)
+    }
+
     pub fn updates(&self) -> Vec<&oml_plugin_sdk::manifest::Manifest> {
         let (Some(catalogue), Ok(entries)) = (&self.marketplace, &self.snapshot.plugins) else { return Vec::new(); };
         entries.iter().filter_map(|entry| entry.manifest.as_ref().ok()).filter(|old| {
@@ -634,6 +636,11 @@ impl App {
         operation(move || preferences::save(&expected, edit))
     }
 
+}
+
+fn marketplace_target(page: Page, selected: Option<&str>, dirty: bool, id: &str) -> bool {
+    matches!(page, Page::Discover | Page::Installed | Page::ExtensionUpdates)
+        || (page == Page::PluginDetail && selected == Some(id) && !dirty)
 }
 
 pub const CONTENT_SCROLL: &str = "manager-content";
@@ -749,6 +756,18 @@ fn read_snapshot() -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marketplace_review_can_start_in_matching_details_without_navigation() {
+        let id = "org.example.calculator";
+        assert!(marketplace_target(Page::PluginDetail, Some(id), false, id));
+        assert!(!marketplace_target(Page::PluginDetail, Some(id), true, id));
+        assert!(!marketplace_target(Page::PluginDetail, Some("org.example.other"), false, id));
+        for page in [Page::Discover, Page::Installed, Page::ExtensionUpdates] {
+            assert!(marketplace_target(page, None, false, id));
+        }
+        assert!(!marketplace_target(Page::Installation, None, false, id));
+        assert!(!marketplace_target(Page::General, None, false, id));
+    }
     #[test]
     fn ordinary_notices_expire_on_every_completion_page() {
         for message in ["Plugin removed. Settings retained.", "Calculator installed and enabled.", "Calculator updated to 0.1.1."] { assert!(transient_notice(message)); }

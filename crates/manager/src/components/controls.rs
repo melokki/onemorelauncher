@@ -45,3 +45,9 @@ pub fn icon(label: &'static str, message: Message, enabled: bool, p: Palette) ->
 pub fn navigation_style(p: Palette, _: button::Status) -> button::Style {
     button::Style { background: None, text_color: p.foreground, border: Border::default(), ..button::Style::default() }
 }
+
+/// Theme-aware hover help, kept out of the layout until needed.
+pub fn with_tooltip<'a>(content: Element<'a, Message>, label: &'static str, p: Palette) -> Element<'a, Message> {
+    iced::widget::tooltip(content, text(label).size(FONT).color(p.foreground), iced::widget::tooltip::Position::Bottom)
+        .padding(6).gap(4.0).delay(std::time::Duration::from_millis(450)).style(move |_| p.surface_panel()).into()
+}

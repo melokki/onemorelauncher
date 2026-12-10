@@ -79,6 +79,23 @@ pub fn newer(current: &str, offered: &str) -> bool {
 
 impl Catalogue {
     pub fn fresh(&self) -> bool { now().checked_sub(self.fetched_at).is_some_and(|age| age < 3600) }
+    pub fn status_label(&self) -> String { catalogue_age_label(now().checked_sub(self.fetched_at)) }
+}
+
+// Evaluated on ordinary view redraws; no extra refresh or clock subscription.
+fn catalogue_age_label(age: Option<u64>) -> String {
+    match age {
+        None => "Catalogue check time unavailable".into(),
+        Some(0..=59) => "Catalogue checked just now".into(),
+        Some(age @ 60..=3599) => {
+            let minutes = age / 60;
+            format!("Catalogue checked {minutes} minute{} ago", if minutes == 1 { "" } else { "s" })
+        }
+        Some(age) => {
+            let hours = age / 3600;
+            format!("Cached catalogue · checked {hours} hour{} ago", if hours == 1 { "" } else { "s" })
+        }
+    }
 }
 
 pub fn cached() -> io::Result<Catalogue> {
@@ -423,6 +440,14 @@ pub fn developer_report() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catalogue_age_uses_actual_elapsed_time() {
+        assert_eq!(super::catalogue_age_label(Some(0)), "Catalogue checked just now");
+        assert_eq!(super::catalogue_age_label(Some(60)), "Catalogue checked 1 minute ago");
+        assert_eq!(super::catalogue_age_label(Some(120)), "Catalogue checked 2 minutes ago");
+        assert_eq!(super::catalogue_age_label(Some(3600)), "Cached catalogue · checked 1 hour ago");
+        assert_eq!(super::catalogue_age_label(None), "Catalogue check time unavailable");
+    }
     use super::*;
     #[test]
     fn revisions_and_registry_paths_are_bounded() {
