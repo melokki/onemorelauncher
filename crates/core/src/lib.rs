@@ -302,3 +302,6 @@ mod tests {
         assert_eq!(search.result_count(), 3);
     }
 }
+
+#[cfg(feature = "dev-tools")]
+pub mod benchmark;

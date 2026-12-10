@@ -27,5 +27,7 @@ jobs:
       - run: cargo clippy -p oml-plugin-runtime --all-targets --features test-peer -- -D warnings
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --release -p one-more-launcher -p one-more-launcher-manager
+      - run: cargo test --workspace --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools
+      - run: cargo clippy --workspace --all-targets --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools -- -D warnings
       - name: Desktop packaging filesystem tests
         run: sh packaging/test-install-desktop.sh

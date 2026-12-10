@@ -63,3 +63,37 @@ fn children(path: &Path, warnings: &mut usize) -> Vec<std::path::PathBuf> {
 pub(crate) fn linux_icon_name(path: &Path) -> Option<String> {
     linux::icon_name(path)
 }
+
+/// The runtime already checks the plugin grant; independently limit the host
+/// effect to HTTP(S) URLs and pass the URL as a single non-shell argument.
+fn validate_url(url: &str) -> Result<(), String> {
+    let authority = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))
+        .and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || url.len() > 8192
+        || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return Err("Invalid HTTP(S) URL".into());
+    }
+    Ok(())
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    validate_url(url)?;
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("/usr/bin/open");
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("xdg-open");
+    let status = command.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).status().map_err(|error| error.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("URL opener returned {status}")) }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::validate_url;
+    #[test]
+    fn restricts_host_url_effects() {
+        assert!(validate_url("https://example.org/path?q=rust").is_ok());
+        for url in ["file:///tmp/test", "https://", "https:///path", "https://user@example.org", "https://example.org/with space", "https://example.org/\npath"] {
+            assert!(validate_url(url).is_err(), "{url:?}");
+        }
+    }
+}

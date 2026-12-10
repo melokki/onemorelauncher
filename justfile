@@ -40,7 +40,7 @@ quit:
 
 # Repeatable core-only search benchmark, independent of desktop rendering.
 bench-search:
-    cargo run --release -p oml-core --example search_bench
+    cargo run --release -p oml-core --features dev-tools --example search_bench
 
 # Clear local usage history through the running daemon.
 reset-history:
@@ -95,3 +95,16 @@ test-plugin-search:
 # Developer-only native peer for manual UI smoke tests.
 build-plugin-fixture:
     cargo build -p oml-plugin-runtime --features test-peer --bin oml-runtime-test-peer
+
+# Optimized developer tools, isolated from normal release build artifacts.
+build-dev:
+    cargo build --release --target-dir target/dev-tools -p one-more-launcher -p one-more-launcher-manager --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools
+
+# Installs developer binaries to the usual paths. Close both apps first.
+install-dev: build-dev
+    sh packaging/install-desktop.sh target/dev-tools/release
+
+check-dev:
+    cargo check --workspace --all-targets --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools
+    cargo test --workspace --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools
+    cargo clippy --workspace --all-targets --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools -- -D warnings

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+dev-tools = []
+
 [dependencies]
 nucleo-matcher.workspace = true
 unicode-segmentation.workspace = true
@@ -11,3 +14,7 @@ serde.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "search_bench"
+required-features = ["dev-tools"]

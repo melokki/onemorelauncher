@@ -22,6 +22,9 @@ tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"]
 freedesktop-icons = "0.4"
 image = { workspace = true, features = ["png"] }
 
+[features]
+dev-tools = ["oml-ipc/dev-tools"]
+
 [dependencies]
 oml-core.workspace = true
 oml-ipc.workspace = true

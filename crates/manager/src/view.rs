@@ -137,7 +137,22 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 section("Configuration", p), text(app.snapshot.config_path.as_deref().unwrap_or("Unavailable")).size(m::BODY).color(p.muted),
             ];
             if let Connection::Unavailable(error) = &app.snapshot.connection { rows = rows.push(description(error, p)); }
-            rows.push(description("Live memory and search metrics are not collected in this build. Refresh is manual; no background polling is used.", p))
+            #[cfg(feature = "dev-tools")]
+            { rows = rows.push(action("Open performance lab", Message::Navigate(Page::Developer), true, p)); }
+            rows.push(description("Refresh is manual; no background polling is used.", p))
+        }
+        #[cfg(feature = "dev-tools")]
+        Page::Developer => {
+            let state = &app.developer;
+            column![description("Developer builds only. On-demand measurements; no polling or telemetry.", p),
+                section("Process resources", p),
+                row![action("Sample resources", Message::SampleResources, !state.busy, p), action("Copy sample", Message::DeveloperCopy(false), !state.resources.is_empty(), p)].spacing(8),
+                text(state.resources.as_str()).size(m::BODY).color(p.foreground), divider(p),
+                section("Synthetic search benchmark", p),
+                description("256 applications, 128 usage entries, 900 samples. Measures filtering, not first paint.", p),
+                row![action("Run benchmark", Message::RunBenchmark, !state.busy, p), action("Copy benchmark", Message::DeveloperCopy(true), !state.benchmark.is_empty(), p)].spacing(8),
+                text(state.benchmark.as_str()).size(m::BODY).color(p.foreground),
+                description(if state.busy { "Measurement in progress…" } else { "Sample with the launcher hidden, then after opening and closing it. The Manager itself is included separately." }, p)]
         }
         Page::Updates => empty_state("↻", "Updates, on your terms.", "Update checking and installation are not available yet. Manager makes no marketplace or update network requests.", p),
         Page::About => column![text("»").size(64).color(p.accent_bright), description("Local-first. Lightweight. Extensible.", p),

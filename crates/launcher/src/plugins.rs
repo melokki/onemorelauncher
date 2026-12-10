@@ -191,6 +191,9 @@ impl PluginSearch {
         }
     }
     pub fn invoke(&mut self, row: Option<(u64, String)>) -> Task<Message> {
+        self.invoke_action(row, None)
+    }
+    pub fn invoke_action(&mut self, row: Option<(u64, String)>, action_id: Option<&str>) -> Task<Message> {
         if self.busy { return Task::none(); }
         let Some(reply) = &self.reply else { return Task::none(); };
         let item = match row {
@@ -199,7 +202,8 @@ impl PluginSearch {
             None => reply.items.get(self.selected),
         };
         let Some(item) = item else { return Task::none(); };
-        let Some(action) = item.actions.first() else { return Task::none(); };
+        let action = match action_id { Some(id) => item.actions.iter().find(|action| action.id == id), None => item.actions.first() };
+        let Some(action) = action else { return Task::none(); };
         let (send, receive) = oneshot::channel();
         let invocation = Invocation { query_id: reply.query_id, result_id: item.id.clone(), action_id: action.id.clone() };
         let generation = self.generation;

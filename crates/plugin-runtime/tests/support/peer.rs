@@ -35,10 +35,10 @@ fn main() -> io::Result<()> {
                 if id.ends_with("malformed") { output.write_all(b"not-json\n")?; output.flush()?; continue; }
                 ResponseMessage::Results { items: vec![SearchResult {
                     id: "answer".into(), title: query.text, subtitle: None, preview: None,
-                    actions: vec![Action { id: "copy".into(), label: "Copy".into() }],
+                    actions: vec![Action { id: "copy".into(), label: "Copy".into() }, Action { id: "done".into(), label: "Finish without copying".into() }],
                 }] }
             }
-            RequestMessage::Invoke(_) => ResponseMessage::Invoked { outcome: Outcome::CopyText("fixture answer".into()) },
+            RequestMessage::Invoke(invocation) => ResponseMessage::Invoked { outcome: if invocation.action_id == "done" { Outcome::Done } else { Outcome::CopyText("fixture answer".into()) } },
             RequestMessage::Shutdown => {
                 write_frame(&mut output, &Response { id: request.id, message: ResponseMessage::Ack })?;
                 return Ok(());

@@ -32,7 +32,7 @@ plugin successfully loaded.
 ## Manual developer fixture (optional)
 
 The fixture is a test peer, not the Calculator. It echoes the query and its
-primary action returns the fixed string `fixture answer`. It is not installed by
+primary action returns the fixed string `fixture answer`. Its secondary action finishes without copying. It is not installed by
 `just install-local`. Build it with `just build-plugin-fixture`.
 
 On macOS, using fish from the repository root:
@@ -65,6 +65,7 @@ run with your account's permissions and are not sandboxed.
 Test `@org.example.fixture hello`, then press Enter and paste into a scratch
 editor. The clipboard action uses Iced's write task, which does not return a
 success acknowledgement. The GUI therefore says that copying was requested.
+Press Alt+Enter to open the result action palette; select the second action and verify the clipboard is unchanged. Escape returns to the same search.
 Test rapid query edits, Escape during a query, reopening with an ordinary app
 search, and CLI activation with context. The fixture accepts context but does not
 render it. `just test-plugin-search`, `just test-runtime` and `just test-sdk`
@@ -82,7 +83,7 @@ plugin worker. Normal quit cancels and joins plugin workers asynchronously.
 
 Each explicit query starts a fresh session. A successful result keeps the session
 alive until its first action, another query or dismissal. `Done`, `CopyText`,
-`ReplaceQuery` and same-plugin `Navigate` outcomes are supported. URL launching,
-secondary action selection, numeric quick selection, automatic prefix and math
+`ReplaceQuery`, same-plugin `Navigate` and authorized HTTP(S) URL outcomes are supported.
+Numeric quick selection, automatic prefix and math
 activation, persistent sessions and background plugins are deferred. Descendant
 processes are not contained; only trusted local plugins should be used.

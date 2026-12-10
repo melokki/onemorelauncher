@@ -1,3 +1,4 @@
+mod actions;
 mod app;
 mod history;
 mod icons;
@@ -37,6 +38,12 @@ impl Default for Options {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(feature = "dev-tools")]
+    if raw.first().is_some_and(|arg| arg == "--dev-benchmark") {
+        if raw.len() != 1 { return Err("--dev-benchmark accepts no arguments".into()); }
+        println!("{}", oml_core::benchmark::run());
+        return Ok(());
+    }
     if raw.first().is_some_and(|arg| arg == "open") && raw.get(1).is_some_and(|arg| arg == "--plugin") {
         return contextual_open(&raw[2..]);
     }

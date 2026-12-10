@@ -111,3 +111,15 @@ fn cancellation_stops_inflight_query() {
     worker.join().unwrap();
     assert_eq!(session.pid(), None);
 }
+
+#[test]
+fn secondary_action_uses_its_own_id() {
+    let fixture = Fixture::new("normal", "OnDemand", "ClipboardWrite");
+    let cancel = Cancellation::default();
+    let mut session = fixture.start(vec![], NORMAL);
+    let batch = session.query(query("two actions"), &cancel).unwrap();
+    assert_eq!(batch.items[0].actions.len(), 2);
+    let mut selected = invocation(batch.query_id);
+    selected.action_id = "done".into();
+    assert_eq!(session.invoke(selected, &cancel).unwrap(), Outcome::Done);
+}

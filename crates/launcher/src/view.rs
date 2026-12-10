@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Length};
 use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
 
-pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a str>) -> Element<'a, Message> {
+pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a str>, id: iced::window::Id) -> Element<'a, Message> {
     let p = theme.palette;
     let search_field = text_input("Search applications…", search.query())
         .id(Id::new(SEARCH_ID))
@@ -84,6 +84,7 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
         text(env!("CARGO_PKG_VERSION")).size(11).color(p.muted).width(Length::Fill),
         text("↑ ↓ Navigate").size(12).color(p.muted),
         text("↵ Open").size(12).color(p.foreground),
+        button(text("Alt+↵ Actions").size(12).color(p.muted)).padding([3,5]).style(move |_, status| p.result(false, status)).on_press_maybe((!launching && search.selected().is_some()).then_some(Message::ToggleActions(id))),
         button(text("Esc Dismiss").size(12).color(p.muted))
             .padding([3, 5])
             .style(move |_, status| p.result(false, status))
@@ -105,7 +106,7 @@ fn shorten(value: &str, limit: usize) -> String {
     if chars.next().is_some() { format!("{prefix}…") } else { prefix }
 }
 
-pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme) -> Element<'a, Message> {
+pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
     let p = theme.palette;
     let field = text_input("@plugin-id query", query).id(Id::new(SEARCH_ID))
         .on_input(Message::QueryChanged).size(22).padding([12, 14]).width(Length::Fill)
@@ -135,9 +136,25 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
         results = results.push(text(shorten(notice, 240)).size(14).color(p.foreground));
     }
     let footer = row![text("Plugin search").size(12).color(p.accent_bright).width(Length::Fill),
-        text("↑ ↓ Navigate · ↵ Action · Esc Dismiss").size(12).color(p.muted)].align_y(Alignment::Center);
+        button(text("Alt+↵ Actions").size(12).color(p.muted)).padding([3,5]).style(move |_, status| p.result(false, status)).on_press_maybe((!state.busy && state.reply.as_ref().is_some_and(|r| !r.items.is_empty())).then_some(Message::ToggleActions(id))), text("↑ ↓ · ↵ Action · Esc").size(12).color(p.muted)].align_y(Alignment::Center);
     let layout = column![field, text(heading).size(12).color(p.secondary), results.height(Length::Fill),
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer]
         .spacing(9).width(Length::Fill).height(Length::Fill).padding(14);
     container(layout).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
+}
+
+pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
+    let p = theme.palette;
+    let mut header = column![text("Actions").size(22).color(p.accent_bright), text(shorten(&state.title, 80)).size(16).color(p.foreground)].spacing(4);
+    if let Some(preview) = &state.preview { header = header.push(text(shorten(preview, 110)).size(12).color(p.muted)); }
+    let start = state.selected.saturating_sub(5);
+    let end = (start + 6).min(state.choices.len());
+    let mut rows = Column::new().spacing(3).width(Length::Fill);
+    for index in start..end {
+        let selected = state.selected == index;
+        let content = row![text(shorten(&state.choices[index].0, 85)).size(16).width(Length::Fill), text(if selected { "↵" } else { "" }).color(p.accent_bright)].align_y(Alignment::Center);
+        rows = rows.push(button(content).width(Length::Fill).height(40).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
+    }
+    let footer = row![text(format!("{}–{} of {}", start+1, end, state.choices.len())).size(12).color(p.muted).width(Length::Fill), text("↑ ↓ Navigate · ↵ Run").size(12).color(p.muted), button(text("Esc Back").size(12)).padding([3,5]).style(move |_, status| p.result(false, status)).on_press(Message::Escape(id))].align_y(Alignment::Center).spacing(8);
+    container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), rows.height(Length::Fill), footer].spacing(9).padding(14).width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
 }

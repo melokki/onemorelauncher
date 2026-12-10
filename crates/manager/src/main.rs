@@ -1,3 +1,5 @@
+#[cfg(feature = "dev-tools")]
+mod developer;
 mod app;
 mod preferences;
 mod startup;

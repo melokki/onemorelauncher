@@ -353,3 +353,18 @@ mode, query and context arguments. Plugins require a manually approved local
 package; normal app search remains independent. See [plugin search and the
 optional developer fixture](docs/plugin-search.md). No plugin is installed or
 enabled automatically.
+
+### Batch 14 — Contextual actions and developer tools
+
+Press **Alt+Enter** (Option+Return on macOS) on a selected result, or click
+**Actions** in the footer. Enter invokes the selected action, arrows or the
+mouse wheel navigate, and Escape returns to the original search. Ordinary Enter
+still invokes the primary result action. Application actions are Open and Copy
+application path; plugins supply their own action list. Native HTTP(S) URL effects
+require an explicit plugin grant and additional host validation. The test peer
+includes a secondary action that finishes without copying.
+
+For optimized development builds use `just install-dev`. The **System → Developer**
+page offers manual resource snapshots, live launcher timing counters, the existing
+synthetic search benchmark, and copyable reports. `just install-local` installs the
+ordinary version without developer UI or IPC. See [developer tools](docs/developer-tools.md).

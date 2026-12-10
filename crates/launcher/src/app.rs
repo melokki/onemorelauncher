@@ -1,3 +1,4 @@
+use crate::actions::{Palette, Target};
 use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
 use crate::{plugins::{self, PluginReply, PluginSearch}, view};
 use oml_platform::ipc::{Incoming, PluginActivation};
@@ -42,6 +43,10 @@ pub enum Message {
     Scroll(window::Id, mouse::ScrollDelta),
     IconLoaded(PathBuf, Duration, Result<Option<IconPixels>, String>),
     Activate(window::Id),
+    ToggleActions(window::Id),
+    Escape(window::Id),
+    ChooseAction(u64, usize),
+    UrlOpened(u64, Result<(), String>),
     ActivateRow(PathBuf),
     ApplicationsLoaded(Result<Catalogue, String>),
     LaunchFinished(window::Id, PathBuf, Result<(), String>),
@@ -57,6 +62,8 @@ enum WindowState {
 
 struct App {
     search: Search,
+    palette: Option<Palette>,
+    palette_token: u64,
     plugins: PluginSearch,
     pending_activation: Option<PluginActivation>,
     quitting: bool,
@@ -195,6 +202,8 @@ impl App {
         search.set_personalized_ranking(preferences.search.personalized_ranking);
         let mut app = Self {
             search,
+            palette: None,
+            palette_token: 0,
             plugins: PluginSearch::default(),
             pending_activation: None,
             quitting: false,
@@ -237,13 +246,14 @@ impl App {
     fn reconcile(&mut self) -> Task<Message> {
         match (self.window, self.wants_window) {
             (WindowState::Hidden, true) => {
+                self.palette = None;
                 self.plugins.clear();
                 self.search.reset();
                 self.scroll_pixels = 0.0;
                 self.notice = None;
                 let refresh = self.refresh_if_stale();
                 self.has_focus = false;
-                self.requested_at = self.metrics.then(Instant::now);
+                self.requested_at = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                 let (id, task) = window::open(window::Settings {
                     size: Size::new(620.0, 448.0),
                     position: window::Position::Centered,
@@ -257,6 +267,7 @@ impl App {
                 Task::batch([task.map(Message::Opened), refresh])
             }
             (WindowState::Visible(id), false) => {
+                self.palette = None;
                 self.plugins.clear();
                 self.pending_activation = None;
                 self.window = WindowState::Closing(id);
@@ -271,6 +282,7 @@ impl App {
     }
 
     fn dismiss(&mut self) -> Task<Message> {
+        self.palette = None;
         self.wants_window = false;
         self.plugins.clear();
         self.pending_activation = None;
@@ -286,7 +298,40 @@ impl App {
         background("oml-discovery", || Ok(applications::discover()), Message::ApplicationsLoaded)
     }
 
+    fn toggle_actions(&mut self) -> Task<Message> {
+        if self.palette.take().is_some() { return operation::focus(Id::new(SEARCH_ID)); }
+        if self.launching.is_some() || self.plugins.busy { return Task::none(); }
+        self.palette_token = self.palette_token.wrapping_add(1);
+        self.palette = if self.plugins.active.is_some() {
+            self.plugins.reply.as_ref().and_then(|reply| reply.items.get(self.plugins.selected))
+                .map(|item| Palette::plugin(self.palette_token, self.plugins.generation(), item))
+        } else {
+            self.search.selected().map(|entry| Palette::application(self.palette_token, entry.name.clone(), entry.path.clone()))
+        };
+        Task::none()
+    }
+
+    fn choose_action(&mut self, token: u64, index: usize) -> Task<Message> {
+        let Some(target) = self.palette.as_ref().and_then(|palette| palette.target(token, index)) else { return Task::none(); };
+        self.palette = None;
+        let effect = match target {
+            Target::Application(path) if self.plugins.active.is_none() && self.has_application(&path) => self.launch_path(path),
+            Target::CopyPath(path) if self.plugins.active.is_none() && self.has_application(&path) => {
+                if let Some(value) = path.to_str() { self.notice = Some("Copy path requested".into()); iced::clipboard::write(value.to_owned()) }
+                else { self.notice = Some("Application path is not valid UTF-8".into()); Task::none() }
+            }
+            Target::Plugin { generation, result, action } => self.plugins.invoke_action(Some((generation, result)), Some(&action)),
+            _ => Task::none(),
+        };
+        Task::batch([effect, operation::focus(Id::new(SEARCH_ID))])
+    }
+
+    fn has_application(&self, path: &std::path::Path) -> bool {
+        (0..self.search.result_count()).any(|i| self.search.result(i).is_some_and(|entry| entry.path.as_path() == path))
+    }
+
     fn activate(&mut self) -> Task<Message> {
+        if let Some(palette) = &self.palette { return self.choose_action(palette.token, palette.selected); }
         if self.plugins.active.is_some() { return self.plugins.invoke(None); }
         let Some(entry) = self.search.selected() else { return Task::none() };
         self.launch_path(entry.path.clone())
@@ -396,6 +441,11 @@ impl App {
                         elapsed.as_secs_f64() * 1000.0);
                 }
                 self.icons.insert(path, pixels);
+                #[cfg(feature = "dev-tools")]
+                oml_platform::ipc::record_developer_metrics(|snapshot| {
+                    snapshot.icon_cache_entries = self.icons.len();
+                    snapshot.last_icon_ms = Some(elapsed.as_secs_f64() * 1000.0);
+                });
                 if self.metrics {
                     println!("[metrics] icon cache: {}/{} entries · {} loaded · {} unavailable",
                         self.icons.len(), crate::icons::CACHE_LIMIT,
@@ -416,6 +466,11 @@ impl App {
                         if self.metrics && let Some(started) = started {
                             println!("[metrics] application discovery: {:.2} ms · {count} apps", started.elapsed().as_secs_f64() * 1000.0);
                         }
+                        #[cfg(feature = "dev-tools")]
+                        oml_platform::ipc::record_developer_metrics(|snapshot| {
+                            snapshot.applications = count;
+                            snapshot.discovery_ms = started.map(|value| value.elapsed().as_secs_f64() * 1000.0);
+                        });
                         self.search.replace_catalogue(catalogue.applications);
                     }
                     Err(error) => {
@@ -517,7 +572,14 @@ impl App {
             Message::Opened(id) if self.window == WindowState::Opening(id) => {
                 self.window = WindowState::Visible(id);
                 if let Some(started) = self.requested_at.take() {
-                    println!("[metrics] window open task completed in {:.2} ms (not first paint)", started.elapsed().as_secs_f64() * 1000.0);
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    if self.metrics { println!("[metrics] window open task completed in {elapsed:.2} ms (not first paint)"); }
+                    #[cfg(feature = "dev-tools")]
+                    oml_platform::ipc::record_developer_metrics(|snapshot| {
+                        if snapshot.first_open_ms.is_none() { snapshot.first_open_ms = Some(elapsed); }
+                        snapshot.last_open_ms = Some(elapsed);
+                        snapshot.window_opens = snapshot.window_opens.saturating_add(1);
+                    });
                 }
                 if self.wants_window {
                     let activation = self.pending_activation.take().map_or_else(Task::none, |value| self.open_plugin(value));
@@ -555,13 +617,15 @@ impl App {
                     _ => return Task::none(),
                 }
                 self.has_focus = false;
+                self.palette = None;
                 self.plugins.clear();
                 if !self.wants_window { self.pending_activation = None; }
                 self.reconcile()
             }
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
             Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) => {
-                let start = self.metrics.then(Instant::now);
+                self.palette = None;
+                let start = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                 self.notice = None;
                 self.scroll_pixels = 0.0;
                 let mut activation = plugins::parse_query(&query);
@@ -575,12 +639,16 @@ impl App {
                 }
                 self.search.set_query(query);
                 if let Some(start) = start {
-                    println!("[metrics] application filter: {:.3} ms · {} results", start.elapsed().as_secs_f64() * 1000.0, self.search.result_count());
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                    if self.metrics { println!("[metrics] application filter: {elapsed:.3} ms · {} results", self.search.result_count()); }
+                    #[cfg(feature = "dev-tools")]
+                    oml_platform::ipc::record_developer_metrics(|snapshot| snapshot.last_filter_ms = Some(elapsed));
                 }
                 if let Some(value) = activation { self.plugins.set(value, &self.paths) }
                 else { self.plugins.clear(); Task::none() }
             }
             Message::PluginOpen(value) => {
+                self.palette = None;
                 self.wants_window = true;
                 if let WindowState::Visible(id) = self.window {
                     let task = self.open_plugin(value);
@@ -591,7 +659,7 @@ impl App {
                 }
             }
             Message::PluginResults(generation, result) => self.plugins.results(generation, result, &self.paths),
-            Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) => self.plugins.invoke(Some((generation, id))),
+            Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.plugins.invoke(Some((generation, id))),
             Message::PluginInvoked(generation, result) => {
                 let (current, task) = self.plugins.action_finished(generation, &self.paths);
                 if !current || !matches!(self.window, WindowState::Visible(_)) { return task; }
@@ -614,17 +682,26 @@ impl App {
                             self.open_plugin(value)
                         } else { Task::none() }
                     }
-                    Ok(Outcome::OpenUrl(_)) => { self.plugins.notice = Some("URL actions arrive in the next batch.".into()); Task::none() }
+                    Ok(Outcome::OpenUrl(url)) => background("oml-open-url", move || applications::open_url(&url), move |result| Message::UrlOpened(generation, result)),
                     Err(error) => { self.plugins.notice = Some(error); Task::none() }
                 };
                 Task::batch([task, effect])
             }
+            Message::UrlOpened(generation, result) if generation == self.plugins.generation() && matches!(self.window, WindowState::Visible(_)) => {
+                self.plugins.notice = Some(result.map_or_else(|error| error, |()| "Opened URL".into()));
+                Task::none()
+            }
+            Message::ToggleActions(id) if self.is_visible(id) => self.toggle_actions(),
+            Message::Escape(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
+                if self.palette.take().is_some() { operation::focus(Id::new(SEARCH_ID)) } else { self.dismiss() }
+            }
+            Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
             Message::MoveUp(id) if self.is_visible(id) => {
-                if self.plugins.active.is_some() { self.plugins.move_selection(-1); } else { self.search.move_up(); }
+                if let Some(palette) = &mut self.palette { palette.move_selection(-1); } else if self.plugins.active.is_some() { self.plugins.move_selection(-1); } else { self.search.move_up(); }
                 Task::none()
             }
             Message::MoveDown(id) if self.is_visible(id) => {
-                if self.plugins.active.is_some() { self.plugins.move_selection(1); } else { self.search.move_down(); }
+                if let Some(palette) = &mut self.palette { palette.move_selection(1); } else if self.plugins.active.is_some() { self.plugins.move_selection(1); } else { self.search.move_down(); }
                 Task::none()
             }
             Message::Scroll(id, delta) if self.is_visible(id) => {
@@ -640,11 +717,11 @@ impl App {
                         rows
                     }
                 };
-                if self.plugins.active.is_some() { self.plugins.move_selection(rows); } else { self.search.scroll_rows(rows); }
+                if let Some(palette) = &mut self.palette { palette.move_selection(rows); } else if self.plugins.active.is_some() { self.plugins.move_selection(rows); } else { self.search.scroll_rows(rows); }
                 Task::none()
             }
             Message::Activate(id) if self.is_visible(id) => self.activate(),
-            Message::ActivateRow(path) if matches!(self.window, WindowState::Visible(_)) && self.plugins.active.is_none() => {
+            Message::ActivateRow(path) if matches!(self.window, WindowState::Visible(_)) && self.plugins.active.is_none() && self.palette.is_none() => {
                 // A refresh may reorder results between rendering and receiving the click.
                 // Activate only the exact path associated with that row.
                 if let Some(index) = (0..self.search.result_count()).find(|&i| self.search.result(i).is_some_and(|app| app.path == path)) {
@@ -669,15 +746,17 @@ impl App {
     }
 
     fn open_plugin(&mut self, value: PluginActivation) -> Task<Message> {
+        self.palette = None;
         self.search.set_query(plugins::display_query(&value));
         self.plugins.set(value, &self.paths)
     }
 
-    fn view(&self, _: window::Id) -> Element<'_, Message> {
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if let Some(palette) = &self.palette { return view::actions(palette, &self.theme, id); }
         if self.plugins.active.is_some() {
-            return view::plugin_search(self.search.query(), &self.plugins, &self.theme);
+            return view::plugin_search(self.search.query(), &self.plugins, &self.theme, id);
         }
-        view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref())
+        view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref(), id)
     }
 
     fn theme(&self, _: window::Id) -> Theme { self.theme.iced() }
@@ -698,12 +777,13 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
         Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
         Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Message::Scroll(id, delta)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::ToggleActions(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, repeat, .. }) if modifiers.is_empty() => {
             match key {
                 Named::ArrowUp => Some(Message::MoveUp(id)),
                 Named::ArrowDown => Some(Message::MoveDown(id)),
                 Named::Enter if !repeat => Some(Message::Activate(id)),
-                Named::Escape if !repeat => Some(Message::Dismiss(id)),
+                Named::Escape if !repeat => Some(Message::Escape(id)),
                 _ => None,
             }
         }

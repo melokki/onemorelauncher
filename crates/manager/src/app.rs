@@ -18,13 +18,13 @@ impl Area {
         match self {
             Self::Preferences => &[Page::General, Page::Appearance, Page::Shortcuts, Page::Search],
             Self::Extensions => &[Page::Discover, Page::Installed, Page::Installation],
-            Self::System => &[Page::Diagnostics, Page::Updates, Page::About],
+            Self::System => &[Page::Diagnostics, #[cfg(feature = "dev-tools")] Page::Developer, Page::Updates, Page::About],
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page { General, Appearance, Shortcuts, Search, Discover, Installed, Installation, Diagnostics, Updates, About }
+pub enum Page { General, Appearance, Shortcuts, Search, Discover, Installed, Installation, Diagnostics, #[cfg(feature = "dev-tools")] Developer, Updates, About }
 
 impl Page {
     pub fn area(self) -> Area {
@@ -32,6 +32,7 @@ impl Page {
             Self::General | Self::Appearance | Self::Shortcuts | Self::Search => Area::Preferences,
             Self::Discover | Self::Installed | Self::Installation => Area::Extensions,
             Self::Diagnostics | Self::Updates | Self::About => Area::System,
+            #[cfg(feature = "dev-tools")] Self::Developer => Area::System,
         }
     }
     pub fn label(self) -> &'static str {
@@ -39,18 +40,21 @@ impl Page {
             Self::General => "General", Self::Appearance => "Appearance", Self::Shortcuts => "Shortcuts", Self::Search => "Search",
             Self::Discover => "Discover", Self::Installed => "Installed", Self::Installation => "Installation",
             Self::Diagnostics => "Diagnostics", Self::Updates => "Updates", Self::About => "About",
+            #[cfg(feature = "dev-tools")] Self::Developer => "Developer",
         }
     }
     pub fn icon(self) -> &'static str {
         match self {
             Self::General => "≡", Self::Appearance => "◐", Self::Shortcuts => "⌘", Self::Search => "⌕",
             Self::Discover => "◇", Self::Installed => "▤", Self::Installation => "↓", Self::Diagnostics => "∿", Self::Updates => "↻", Self::About => "ⓘ",
+            #[cfg(feature = "dev-tools")] Self::Developer => "⌁",
         }
     }
     pub fn heading(self) -> &'static str {
         match self {
             Self::General => "Make it yours.", Self::Appearance => "Your desktop. Your style.", Self::Shortcuts => "At your fingertips.", Self::Search => "Find things faster.",
             Self::Discover => "Beyond the basics.", Self::Installed => "Your extensions.", Self::Installation => "Install your way.", Self::Diagnostics => "Small by design.", Self::Updates => "Stay up to date.", Self::About => "One More Launcher",
+            #[cfg(feature = "dev-tools")] Self::Developer => "Performance lab",
         }
     }
 }
@@ -71,6 +75,10 @@ pub enum Message {
     ConfirmReset, CancelReset, ResetHistory,
     StartLauncher, StartOnboarding, OnboardingNext, OnboardingBack, FinishOnboarding,
     Saved(Box<Snapshot>, Result<String, String>),
+    #[cfg(feature = "dev-tools")] SampleResources,
+    #[cfg(feature = "dev-tools")] RunBenchmark,
+    #[cfg(feature = "dev-tools")] DeveloperCopy(bool),
+    #[cfg(feature = "dev-tools")] DeveloperFinished(bool, Result<String, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +94,7 @@ pub struct Snapshot {
 
 pub struct App {
     pub page: Page,
+    #[cfg(feature = "dev-tools")] pub developer: crate::developer::State,
     pub theme: LauncherTheme,
     pub dark: LauncherTheme,
     pub light: LauncherTheme,
@@ -144,6 +153,7 @@ impl App {
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
             page, theme: dark.clone(), dark, light,
+            #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false },
             refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
             confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, start_launcher, finishing_onboarding: false, ipc_error: None, id,
@@ -154,6 +164,14 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            #[cfg(feature = "dev-tools")]
+            Message::SampleResources if !self.developer.busy => return self.developer.run(false),
+            #[cfg(feature = "dev-tools")]
+            Message::RunBenchmark if !self.developer.busy => return self.developer.run(true),
+            #[cfg(feature = "dev-tools")]
+            Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
+            #[cfg(feature = "dev-tools")]
+            Message::DeveloperFinished(benchmark, result) => self.developer.finish(benchmark, result),
             Message::Navigate(page) => { self.page = page; self.confirm_reset = false; }
             Message::Activate(page) => {
                 if page == Page::Discover && !self.saving { self.onboarding = None; }
@@ -316,6 +334,10 @@ fn read_snapshot() -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn developer_page_is_only_in_opt_in_builds() {
+        assert_eq!(Area::System.pages().iter().any(|page| page.label() == "Developer"), cfg!(feature = "dev-tools"));
+    }
     #[test]
     fn every_page_belongs_to_its_navigation_area() {
         for area in Area::ALL {

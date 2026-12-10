@@ -15,6 +15,27 @@ const ACCEPTED: u8 = 1;
 const REJECTED: u8 = 0;
 const UNKNOWN: u8 = 2;
 const ACTIVATE_PLUGIN: u8 = 15;
+#[cfg(feature = "dev-tools")]
+const DEV_SNAPSHOT: u8 = 240;
+#[cfg(feature = "dev-tools")]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct DeveloperSnapshot {
+    pub pid: u32,
+    pub applications: usize,
+    pub discovery_ms: Option<f64>,
+    pub first_open_ms: Option<f64>,
+    pub last_open_ms: Option<f64>,
+    pub window_opens: u64,
+    pub last_filter_ms: Option<f64>,
+    pub icon_cache_entries: usize,
+    pub last_icon_ms: Option<f64>,
+}
+#[cfg(feature = "dev-tools")]
+static DEVELOPER: std::sync::LazyLock<std::sync::Mutex<DeveloperSnapshot>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(DeveloperSnapshot::default()));
+#[cfg(feature = "dev-tools")]
+pub fn record_developer_metrics(update: impl FnOnce(&mut DeveloperSnapshot)) {
+    if let Ok(mut snapshot) = DEVELOPER.lock() { update(&mut snapshot); }
+}
 const MAX_ACTIVATION: usize = 32 * 1024;
 
 /// Generic caller-provided context, not a permission grant.
@@ -164,6 +185,24 @@ impl Endpoint {
         }
     }
 
+    #[cfg(feature = "dev-tools")]
+    pub fn developer_snapshot(&self) -> io::Result<DeveloperSnapshot> {
+        if self.manager { return Err(io::Error::other("not a launcher endpoint")); }
+        let mut stream = UnixStream::connect(self.socket())?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        stream.write_all(&[MAGIC, DEV_SNAPSHOT])?;
+        let mut size = [0; 4];
+        stream.read_exact(&mut size).map_err(|_| io::Error::other("Launcher is not a compatible developer build"))?;
+        let size = u32::from_be_bytes(size) as usize;
+        if size == 0 || size > 4096 { return Err(io::Error::other("invalid developer snapshot size")); }
+        let mut payload = vec![0; size];
+        stream.read_exact(&mut payload)?;
+        let snapshot: DeveloperSnapshot = serde_json::from_slice(&payload).map_err(io::Error::other)?;
+        if snapshot.pid == 0 { return Err(io::Error::other("invalid launcher PID")); }
+        Ok(snapshot)
+    }
+
     fn send_bytes(&self, bytes: &[u8]) -> io::Result<Reply> {
         let started = Instant::now();
         let mut stream = loop {
@@ -249,6 +288,14 @@ fn handle_request(mut stream: UnixStream, dispatch: &mut impl FnMut(Incoming) ->
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut request = [0; 2];
     stream.read_exact(&mut request)?;
+    #[cfg(feature = "dev-tools")]
+    if request == [MAGIC, DEV_SNAPSHOT] {
+        let mut snapshot = DEVELOPER.lock().map_err(|_| io::Error::other("developer snapshot unavailable"))?.clone();
+        snapshot.pid = std::process::id();
+        let payload = serde_json::to_vec(&snapshot).map_err(io::Error::other)?;
+        stream.write_all(&(payload.len() as u32).to_be_bytes())?;
+        return stream.write_all(&payload);
+    }
     let reply = if request[0] == MAGIC {
         if request[1] == ACTIVATE_PLUGIN {
             let mut size = [0; 4];
@@ -359,6 +406,35 @@ mod tests {
             client.read_exact(&mut response).unwrap();
             assert_eq!(response, [REJECTED]);
         }
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn developer_snapshot_round_trips() {
+        let temp = Temp::new();
+        let endpoint = Endpoint::new(temp.0.clone()).unwrap();
+        let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
+        let listener = primary.listener().unwrap();
+        record_developer_metrics(|snapshot| snapshot.last_filter_ms = Some(0.125));
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_request(stream, &mut |_| panic!("developer query must not dispatch a UI command")).unwrap();
+        });
+        let snapshot = endpoint.developer_snapshot().unwrap();
+        assert_eq!(snapshot.pid, std::process::id());
+        assert_eq!(snapshot.last_filter_ms, Some(0.125));
+        worker.join().unwrap();
+    }
+
+    #[cfg(not(feature = "dev-tools"))]
+    #[test]
+    fn production_rejects_developer_opcode() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&[MAGIC, 240]).unwrap();
+        handle_request(server, &mut |_| panic!("developer query dispatched in production")).unwrap();
+        let mut reply = [1];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [REJECTED]);
     }
 
     #[test]

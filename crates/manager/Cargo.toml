@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+dev-tools = ["oml-ipc/dev-tools"]
+
 [dependencies]
 oml-config.workspace = true
 oml-ipc.workspace = true
