@@ -57,6 +57,13 @@ fn resources() -> Result<String, String> {
             report.push_str(&format!("Launcher (PID {})\n{}\n\n", snapshot.pid, sample(snapshot.pid)));
             let ms = |value: Option<f64>| value.map_or_else(|| "Not measured yet".into(), |value| format!("{value:.3} ms"));
             report.push_str(&format!("Live launcher timings (since startup)\nDiscovery: {} · {} applications\nFirst window-open task: {}\nLatest window-open task: {} · {} opens\nLatest application filter: {}\nIcon cache: {} entries · last load {}\nWindow-open tasks are not first-paint measurements.\n\n", ms(snapshot.discovery_ms), snapshot.applications, ms(snapshot.first_open_ms), ms(snapshot.last_open_ms), snapshot.window_opens, ms(snapshot.last_filter_ms), snapshot.icon_cache_entries, ms(snapshot.last_icon_ms)));
+            report.push_str(&format!("Plugin performance (since startup)\nActivation index: {}\nAccepted replies: {} · Failed replies: {}\n", ms(snapshot.activation_index_ms), snapshot.plugin_queries, snapshot.plugin_failures));
+            for (label, timing) in [("First successful reply", snapshot.first_plugin_query), ("Latest successful reply", snapshot.last_plugin_query)] {
+                if let Some(timing) = timing {
+                    report.push_str(&format!("{label} · {}\nInput to accepted reply: {}\nWorker queue: {:.3} ms · Worker total: {:.3} ms\nPackage: {:.3} ms · Grants/settings: {:.3} ms\nProcess creation: {:.3} ms · Handshake: {:.3} ms\nQuery exchange: {:.3} ms · Artwork: {:.3} ms\n", timing.plugin, ms(timing.input_to_reply_ms), timing.queue_ms, timing.worker_ms, timing.package_ms, timing.authorization_ms, timing.spawn_ms, timing.handshake_ms, timing.query_ms, timing.artwork_ms));
+                } else { report.push_str(&format!("{label}: Not measured yet\n")); }
+            }
+            report.push_str("First/latest are observations, not controlled cold/warm benchmarks. Reply timing is not first paint. No query text is recorded.\n\n");
         }
         Err(error) => report.push_str(&format!("Launcher PID unavailable: {error}\n\n")),
     }

@@ -140,3 +140,14 @@ fn effective_settings_are_delivered_and_invalid_values_rejected() {
     custom.settings.insert("precision".into(), Value::Integer(16));
     assert!(session.query(custom, &cancel).is_err());
 }
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn startup_timings_separate_process_creation_and_handshake() {
+    let fixture = Fixture::new("normal", "OnDemand", "");
+    let before = Instant::now();
+    let session = fixture.start(vec![], NORMAL);
+    let (spawn, handshake) = session.startup_timings();
+    assert!(spawn + handshake <= before.elapsed());
+    session.shutdown().unwrap();
+}

@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-dev-tools = ["oml-platform/dev-tools", "oml-core/dev-tools"]
+dev-tools = ["oml-platform/dev-tools", "oml-core/dev-tools", "oml-plugin-runtime/dev-tools"]
 
 [dependencies]
 oml-plugin-config.workspace = true

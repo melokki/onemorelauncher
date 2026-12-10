@@ -1,8 +1,8 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
 use crate::app::{Message, SEARCH_ID};
-use crate::{icons::IconCache, theme::LauncherTheme};
+use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Border, Element, Length};
 use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
 use oml_design_system::{Palette, keycap};
@@ -28,7 +28,7 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
         else { format!("{}–{} of {}", range.start + 1, range.end, search.result_count()) };
     let header = row![
         text(notice.unwrap_or(heading)).size(12).color(if notice.is_some() { p.danger } else { p.muted }).width(Length::Fill),
-        text(count).size(12).color(p.secondary),
+        text(count).size(12).color(p.muted),
     ].align_y(Alignment::Center);
 
     let mut results = Column::new().spacing(3).width(Length::Fill);
@@ -73,8 +73,8 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
         ].align_y(Alignment::Center).spacing(10);
         results = results.push(button(content)
             .width(Length::Fill)
-            .height(46)
-            .padding([4, 9])
+            .height(window_layout::APP_ROW_HEIGHT)
+            .padding([3, 9])
             .style(move |_, status| p.result(selected, status))
             .on_press_maybe((!launching).then_some(Message::ActivateRow(entry.path.clone()))));
     }
@@ -87,7 +87,7 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(14);
-    container(layout).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
+    container(layout).width(Length::Fill).height(Length::Fill).style(move |_| rounded_panel(p)).into()
 }
 
 fn shorten(value: &str, limit: usize) -> String {
@@ -99,7 +99,7 @@ fn shorten(value: &str, limit: usize) -> String {
 
 pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>) -> Element<'a, Message> {
     let p = theme.palette;
-    let field = text_input("@plugin-id query", query).id(Id::new(SEARCH_ID))
+    let field = text_input("Search extension…", query).id(Id::new(SEARCH_ID))
         .on_input(Message::QueryChanged).size(22).padding([12, 14]).width(Length::Fill)
         .style(move |_, status| p.input(status));
     let name = state.presentation.as_ref().map_or(name_hint.unwrap_or("Extension"), |value| value.name.as_str());
@@ -119,11 +119,11 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
         if reply.items.is_empty() { results = results.push(text("No matching results").size(14).color(p.muted)); }
         for (index, item) in reply.items.iter().enumerate() {
             let selected = state.selected == index;
-            let mut labels = column![text(shorten(&item.title, 64)).size(16).color(if selected { p.selection_text } else { p.foreground })].width(Length::Fill);
+            let mut labels = column![text(shorten(&item.title, 64)).size(if reply.items.len() == 1 { 20 } else { 16 }).color(if selected { p.selection_text } else { p.foreground })].width(Length::Fill);
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 70)).size(11).color(p.muted)); }
             let action = item.actions.first().map_or("", |action| action.label.as_str());
             let content = row![labels, text(if selected { shorten(action, 24) } else { String::new() }).size(12).color(p.accent_bright)].spacing(8).align_y(Alignment::Center);
-            results = results.push(button(content).width(Length::Fill).height(46).padding([4, 9])
+            results = results.push(button(content).width(Length::Fill).height(window_layout::PLUGIN_ROW_HEIGHT).padding([4, 9])
                 .style(move |_, status| p.result(selected, status))
                 .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
         }
@@ -131,11 +131,11 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
         results = results.push(text(shorten(notice, 240)).size(14).color(p.foreground));
     }
     let action = state.reply.as_ref().and_then(|r| r.items.get(state.selected)).and_then(|i| i.actions.first()).map(|a| shorten(&a.label, 24));
-    let footer = footer(p, name, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|r| r.items.len() > 1), id, Message::Command(Command::Close));
+    let footer = footer(p, "", action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|r| r.items.len() > 1), id, Message::Command(Command::Close));
     let layout = column![field, header, results.height(Length::Fill),
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer]
         .spacing(9).width(Length::Fill).height(Length::Fill).padding(14);
-    container(layout).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
+    container(layout).width(Length::Fill).height(Length::Fill).style(move |_| rounded_panel(p)).into()
 }
 
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
@@ -148,10 +148,10 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
     for index in start..end {
         let selected = state.selected == index;
         let content = row![text(shorten(&state.choices[index].0, 85)).size(16).width(Length::Fill), container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25)].align_y(Alignment::Center);
-        rows = rows.push(button(content).width(Length::Fill).height(40).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
+        rows = rows.push(button(content).width(Length::Fill).height(window_layout::ACTION_ROW_HEIGHT).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
     }
     let footer = footer(p, "Actions", "Run", false, state.choices.len() > 1, id, Message::Escape(id));
-    container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), rows.height(Length::Fill), footer].spacing(9).padding(14).width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
+    container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), rows.height(Length::Fill), footer].spacing(9).padding(14).width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| rounded_panel(p)).into()
 }
 
 fn hint<'a>(keys: &str, label: &str, p: Palette) -> Element<'a, Message> {
@@ -171,4 +171,10 @@ fn footer<'a>(p: Palette, context: &str, primary: &str, actions: bool, navigate:
     }
     footer.push(button(hint("esc", if is_palette { "Back" } else { "Dismiss" }, p)).padding(2)
         .style(move |_, status| p.result(false, status)).on_press(dismiss)).into()
+}
+
+// Transparent outer surface is configured only for the launcher daemon.
+// Manager and shared keycaps retain their existing styles.
+fn rounded_panel(p: Palette) -> container::Style {
+    p.panel().border(Border { color: p.border, width: 1.0, radius: window_layout::RADIUS.into() })
 }

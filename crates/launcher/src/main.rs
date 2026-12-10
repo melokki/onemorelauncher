@@ -6,6 +6,7 @@ mod icons;
 mod plugins;
 mod theme;
 mod view;
+mod window_layout;
 
 use oml_config::{Paths, Preferences};
 use oml_platform::{Command, ipc::{Endpoint, Instance}};

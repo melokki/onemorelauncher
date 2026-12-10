@@ -55,6 +55,8 @@ pub struct Session {
     next_id: u64,
     current: Option<(u64, Vec<SearchResult>)>,
     timeout: Duration,
+    #[cfg(feature = "dev-tools")]
+    startup_timings: (Duration, Duration),
 }
 impl Session {
     pub fn start(package: &Package, approval: Approval, timeout: Duration, cancel: &Cancellation) -> io::Result<Self> {
@@ -70,19 +72,35 @@ impl Session {
         let (host, peer) = UnixStream::pair()?;
         let input = Stdio::from(OwnedFd::from(peer.try_clone()?));
         let output = Stdio::from(OwnedFd::from(peer));
+        #[cfg(feature = "dev-tools")]
+        let spawn_started = Instant::now();
         let child = Command::new(package.executable()?)
             .current_dir(package.directory())
             .stdin(input).stdout(output).stderr(Stdio::null())
             .spawn()?;
+        #[cfg(feature = "dev-tools")]
+        let spawn_elapsed = spawn_started.elapsed();
         let mut session = Self {
             child: Some(child), io: BufReader::new(DeadlineIo::new(host)),
             manifest: package.manifest().clone(), approval, next_id: 1, current: None, timeout,
+            #[cfg(feature = "dev-tools")]
+            startup_timings: (spawn_elapsed, Duration::ZERO),
         };
+        #[cfg(feature = "dev-tools")]
+        let handshake_started = Instant::now();
         match session.exchange(RequestMessage::Hello { protocol: PROTOCOL_VERSION }, cancel)? {
-            (_, ResponseMessage::Ready { protocol, plugin_id }) if protocol == PROTOCOL_VERSION && plugin_id == session.manifest.id => Ok(session),
+            (_, ResponseMessage::Ready { protocol, plugin_id }) if protocol == PROTOCOL_VERSION && plugin_id == session.manifest.id => {
+                #[cfg(feature = "dev-tools")]
+                { session.startup_timings.1 = handshake_started.elapsed(); }
+                Ok(session)
+            },
             _ => Err(invalid("invalid plugin handshake")),
         }
     }
+
+    /// Process creation and Hello/Ready exchange, excluding package inspection.
+    #[cfg(feature = "dev-tools")]
+    pub fn startup_timings(&self) -> (Duration, Duration) { self.startup_timings }
 
     pub fn pid(&self) -> Option<u32> { self.child.as_ref().map(Child::id) }
 

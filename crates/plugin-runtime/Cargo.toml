@@ -17,6 +17,7 @@ required-features = ["test-peer"]
 
 [features]
 test-peer = []
+dev-tools = []
 
 [lints]
 workspace = true

@@ -57,6 +57,8 @@ struct ActionRequest {
 #[derive(Debug, Clone)]
 pub struct PluginReply {
     pub items: Vec<SearchResult>,
+    #[cfg(feature = "dev-tools")]
+    pub timing: oml_platform::ipc::PluginQueryTiming,
     presentation: Presentation,
     query_id: u64,
     actions: mpsc::SyncSender<ActionRequest>,
@@ -71,10 +73,22 @@ pub struct Presentation {
 
 fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation, cached: Option<Presentation>) -> (Task<Message>, Option<JoinHandle<()>>) {
     let (send, receive) = oneshot::channel();
+    #[cfg(feature = "dev-tools")]
+    let queued = std::time::Instant::now();
     let worker = std::thread::Builder::new().name("oml-plugin-query".into()).spawn(move || {
+        #[cfg(feature = "dev-tools")]
+        let mut timing = oml_platform::ipc::PluginQueryTiming { plugin: value.plugin.clone(), queue_ms: queued.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
+        #[cfg(feature = "dev-tools")]
+        let started = std::time::Instant::now();
         let result: Result<_, String> = (|| {
             validate_activation(&value)?;
+            #[cfg(feature = "dev-tools")]
+            let phase = std::time::Instant::now();
             let package = Package::load(&paths.config.join("plugins"), &value.plugin).map_err(|error| error.to_string())?;
+            #[cfg(feature = "dev-tools")]
+            { timing.package_ms = phase.elapsed().as_secs_f64() * 1000.0; }
+            #[cfg(feature = "dev-tools")]
+            let phase = std::time::Instant::now();
             let approval = approval(&paths, &package)?;
             if to_query(&value).context.is_some() && !approval.capabilities.contains(&Capability::InvocationContext) {
                 return Err("Plugin has no invocation context grant".into());
@@ -83,19 +97,40 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
             if !trigger.allowed(package.manifest(), &settings) { return Err("Plugin no longer allows this activation; reopen the launcher".into()); }
             let mut query = to_query(&value);
             query.settings = settings.clone();
+            #[cfg(feature = "dev-tools")]
+            { timing.authorization_ms = phase.elapsed().as_secs_f64() * 1000.0; }
             let mut session = Session::start(&package, approval.clone(), TIMEOUT, &cancel).map_err(|error| error.to_string())?;
+            #[cfg(feature = "dev-tools")]
+            {
+                let (spawn, handshake) = session.startup_timings();
+                timing.spawn_ms = spawn.as_secs_f64() * 1000.0;
+                timing.handshake_ms = handshake.as_secs_f64() * 1000.0;
+            }
+            #[cfg(feature = "dev-tools")]
+            let phase = std::time::Instant::now();
             let batch = session.query(query, &cancel).map_err(|error| error.to_string())?;
+            #[cfg(feature = "dev-tools")]
+            { timing.query_ms = phase.elapsed().as_secs_f64() * 1000.0; }
+            #[cfg(feature = "dev-tools")]
+            let phase = std::time::Instant::now();
             let manifest = package.manifest();
             let presentation = cached.filter(|value| value.version == manifest.version && value.name == manifest.name).unwrap_or_else(|| Presentation {
                 name: manifest.name.clone(), version: manifest.version.clone(),
                 icon: oml_platform::icons::plugin_artwork(package.directory()).map(|pixels| iced::widget::image::Handle::from_rgba(pixels.width, pixels.height, pixels.rgba)),
             });
+            #[cfg(feature = "dev-tools")]
+            { timing.artwork_ms = phase.elapsed().as_secs_f64() * 1000.0; }
             Ok((session, batch, manifest.clone(), approval, settings, presentation))
         })();
         match result {
             Ok((mut session, batch, manifest, original_approval, settings, presentation)) => {
                 let (actions, inbox) = mpsc::sync_channel::<ActionRequest>(1);
-                let reply = PluginReply { items: batch.items, presentation, query_id: batch.query_id, actions };
+                #[cfg(feature = "dev-tools")]
+                { timing.worker_ms = started.elapsed().as_secs_f64() * 1000.0; }
+                let reply = PluginReply { items: batch.items, presentation, query_id: batch.query_id, actions,
+                    #[cfg(feature = "dev-tools")]
+                    timing,
+                };
                 if send.send(Ok(reply)).is_ok() && let Ok(action) = inbox.recv() {
                     // Re-read the current grant before invoking. Revocation or package
                     // version changes invalidate the lease, even without reopening.

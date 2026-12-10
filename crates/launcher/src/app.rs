@@ -1,7 +1,7 @@
 use crate::activation::{ActivationIndex, Trigger};
 use crate::actions::{Palette, Target};
 use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
-use crate::{plugins::{self, PluginReply, PluginSearch}, view};
+use crate::{plugins::{self, PluginReply, PluginSearch}, view, window_layout};
 use oml_platform::ipc::{Incoming, PluginActivation};
 use oml_plugin_sdk::protocol::Outcome;
 use iced::futures::channel::{mpsc, oneshot};
@@ -34,6 +34,7 @@ pub enum Message {
     ReloadConfig(std::sync::mpsc::SyncSender<bool>),
     ResetHistory(std::sync::mpsc::SyncSender<bool>),
     Opened(window::Id),
+    ResizeFinished(window::Id),
     Closed(window::Id),
     Focused(window::Id),
     Unfocused(window::Id),
@@ -80,6 +81,10 @@ struct App {
     scroll_pixels: f32,
     theme: LauncherTheme,
     window: WindowState,
+    requested_height: u16,
+    resize_pending: bool,
+    #[cfg(feature = "dev-tools")]
+    query_started: Option<Instant>,
     wants_window: bool,
     metrics: bool,
     requested_at: Option<Instant>,
@@ -112,6 +117,7 @@ pub fn run(
     )
     .title(|_: &App, _: window::Id| String::from("One More Launcher"))
     .theme(App::theme)
+    .style(|app, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: app.theme.palette.foreground })
     .subscription(App::subscription)
     .run()
 }
@@ -222,6 +228,10 @@ impl App {
             scroll_pixels: 0.0,
             theme,
             window: WindowState::Hidden,
+            requested_height: window_layout::FULL_HEIGHT,
+            resize_pending: false,
+            #[cfg(feature = "dev-tools")]
+            query_started: None,
             wants_window: visible,
             metrics,
             requested_at: None,
@@ -261,8 +271,13 @@ impl App {
                 let refresh = self.refresh_if_stale();
                 self.has_focus = false;
                 self.requested_at = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
+                self.requested_height = window_layout::FULL_HEIGHT;
+                self.resize_pending = false;
+                #[cfg(feature = "dev-tools")]
+                { self.query_started = None; }
                 let (id, task) = window::open(window::Settings {
-                    size: Size::new(620.0, 448.0),
+                    size: Size::new(window_layout::WIDTH, f32::from(self.requested_height)),
+                    transparent: true,
                     position: window::Position::Centered,
                     decorations: false,
                     resizable: false,
@@ -301,7 +316,14 @@ impl App {
         if self.activation_scanning { return Task::none(); }
         self.activation_scanning = true;
         let paths = self.paths.clone();
-        background("oml-activation-index", move || ActivationIndex::load(&paths), move |result| Message::ActivationLoaded(id, result))
+        background("oml-activation-index", move || {
+            #[cfg(feature = "dev-tools")]
+            let started = Instant::now();
+            let result = ActivationIndex::load(&paths);
+            #[cfg(feature = "dev-tools")]
+            oml_platform::ipc::record_developer_metrics(|snapshot| snapshot.activation_index_ms = Some(started.elapsed().as_secs_f64() * 1000.0));
+            result
+        }, move |result| Message::ActivationLoaded(id, result))
     }
 
     fn refresh_if_stale(&mut self) -> Task<Message> {
@@ -367,7 +389,32 @@ impl App {
             return if matches!(message, Message::PluginsStopped) { iced::exit() } else { Task::none() };
         }
         let task = self.update_inner(message);
-        Task::batch([task, self.load_visible_icons()])
+        Task::batch([task, self.load_visible_icons(), self.resize_for_content()])
+    }
+
+    fn resize_for_content(&mut self) -> Task<Message> {
+        let WindowState::Visible(id) = self.window else { return Task::none(); };
+        if !self.wants_window || self.resize_pending { return Task::none(); }
+        let height = if let Some(palette) = &self.palette {
+            window_layout::actions(palette.choices.len(), palette.preview.is_some())
+        } else if self.plugins.active.is_some() {
+            // Keep the previous size until the latest query actually settles.
+            if self.plugins.busy { return Task::none(); }
+            window_layout::plugin(self.plugins.reply.as_ref().map_or(0, |reply| reply.items.len()))
+        } else {
+            window_layout::applications(self.search.result_count(), self.scanning || self.activation_scanning)
+        };
+        if height == self.requested_height { return Task::none(); }
+        self.requested_height = height;
+        self.resize_pending = true;
+        let size = Size::new(window_layout::WIDTH, f32::from(height));
+        // Serialize geometry changes, including anchoring. Wayland does not
+        // expose top-level positions; leave placement to its compositor.
+        window::position(id).then(move |position| {
+            let resize = window::resize::<Message>(id, size);
+            let task = if let Some(position) = position { resize.chain(window::move_to(id, position)) } else { resize };
+            task.chain(Task::done(Message::ResizeFinished(id)))
+        })
     }
 
     fn load_visible_icons(&mut self) -> Task<Message> {
@@ -609,6 +656,10 @@ impl App {
                     self.reconcile()
                 }
             }
+            Message::ResizeFinished(id) if self.is_visible(id) => {
+                self.resize_pending = false;
+                Task::none()
+            }
             Message::Focused(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
                 self.has_focus = true;
                 if self.is_visible(id) {
@@ -647,6 +698,8 @@ impl App {
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
             Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) => {
                 self.palette = None;
+                #[cfg(feature = "dev-tools")]
+                { self.query_started = Some(Instant::now()); }
                 let start = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                 self.notice = None;
                 self.scroll_pixels = 0.0;
@@ -699,7 +752,22 @@ impl App {
                     self.reconcile()
                 }
             }
-            Message::PluginResults(generation, result) => self.plugins.results(generation, result, &self.paths),
+            Message::PluginResults(generation, result) => {
+                #[cfg(feature = "dev-tools")]
+                if generation == self.plugins.generation() && self.plugins.active.is_some() {
+                    let elapsed = self.query_started.take().map(|started| started.elapsed().as_secs_f64() * 1000.0);
+                    oml_platform::ipc::record_developer_metrics(|snapshot| {
+                        if let Ok(reply) = &result {
+                            let mut timing = reply.timing.clone();
+                            timing.input_to_reply_ms = elapsed;
+                            if snapshot.first_plugin_query.is_none() { snapshot.first_plugin_query = Some(timing.clone()); }
+                            snapshot.last_plugin_query = Some(timing);
+                            snapshot.plugin_queries = snapshot.plugin_queries.saturating_add(1);
+                        } else { snapshot.plugin_failures = snapshot.plugin_failures.saturating_add(1); }
+                    });
+                }
+                self.plugins.results(generation, result, &self.paths)
+            },
             Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.plugins.invoke(Some((generation, id))),
             Message::PluginInvoked(generation, result) => {
                 let (current, task) = self.plugins.action_finished(generation, &self.paths);
@@ -758,8 +826,10 @@ impl App {
                     }
                     mouse::ScrollDelta::Pixels { y, .. } => {
                         self.scroll_pixels += -y;
-                        let rows = (self.scroll_pixels / 44.0).trunc().clamp(-6.0, 6.0) as i32;
-                        if rows != 0 { self.scroll_pixels %= 44.0; }
+                        let row_pitch = if self.palette.is_some() { window_layout::ACTION_ROW_HEIGHT } else if self.plugins.active.is_some() { window_layout::PLUGIN_ROW_HEIGHT } else { window_layout::APP_ROW_HEIGHT };
+                        let row_pitch = f32::from(row_pitch) + 3.0;
+                        let rows = (self.scroll_pixels / row_pitch).trunc().clamp(-6.0, 6.0) as i32;
+                        if rows != 0 { self.scroll_pixels %= row_pitch; }
                         rows
                     }
                 };
@@ -795,6 +865,8 @@ impl App {
     }
 
     fn open_plugin(&mut self, value: PluginActivation) -> Task<Message> {
+        #[cfg(feature = "dev-tools")]
+        { self.query_started = Some(Instant::now()); }
         self.palette = None;
         self.search.set_query(plugins::display_query(&value));
         self.plugins.set(value, Trigger::Explicit, &self.paths)

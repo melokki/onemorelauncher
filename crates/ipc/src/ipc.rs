@@ -19,6 +19,7 @@ const ACTIVATE_PLUGIN: u8 = 15;
 const DEV_SNAPSHOT: u8 = 240;
 #[cfg(feature = "dev-tools")]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DeveloperSnapshot {
     pub pid: u32,
     pub applications: usize,
@@ -29,6 +30,25 @@ pub struct DeveloperSnapshot {
     pub last_filter_ms: Option<f64>,
     pub icon_cache_entries: usize,
     pub last_icon_ms: Option<f64>,
+    pub activation_index_ms: Option<f64>,
+    pub first_plugin_query: Option<PluginQueryTiming>,
+    pub last_plugin_query: Option<PluginQueryTiming>,
+    pub plugin_queries: u64,
+    pub plugin_failures: u64,
+}
+#[cfg(feature = "dev-tools")]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginQueryTiming {
+    pub plugin: String,
+    pub queue_ms: f64,
+    pub package_ms: f64,
+    pub authorization_ms: f64,
+    pub spawn_ms: f64,
+    pub handshake_ms: f64,
+    pub query_ms: f64,
+    pub artwork_ms: f64,
+    pub worker_ms: f64,
+    pub input_to_reply_ms: Option<f64>,
 }
 #[cfg(feature = "dev-tools")]
 static DEVELOPER: std::sync::LazyLock<std::sync::Mutex<DeveloperSnapshot>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(DeveloperSnapshot::default()));
@@ -481,7 +501,10 @@ mod tests {
         let endpoint = Endpoint::new(temp.0.clone()).unwrap();
         let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
         let listener = primary.listener().unwrap();
-        record_developer_metrics(|snapshot| snapshot.last_filter_ms = Some(0.125));
+        record_developer_metrics(|snapshot| {
+            snapshot.last_filter_ms = Some(0.125);
+            snapshot.first_plugin_query = Some(PluginQueryTiming { plugin: "org.example.fixture".into(), handshake_ms: 2.5, ..Default::default() });
+        });
         let worker = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             handle_request(stream, &mut |_| panic!("developer query must not dispatch a UI command")).unwrap();
@@ -489,6 +512,7 @@ mod tests {
         let snapshot = endpoint.developer_snapshot().unwrap();
         assert_eq!(snapshot.pid, std::process::id());
         assert_eq!(snapshot.last_filter_ms, Some(0.125));
+        assert_eq!(snapshot.first_plugin_query.unwrap().handshake_ms, 2.5);
         worker.join().unwrap();
     }
 
