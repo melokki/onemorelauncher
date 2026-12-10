@@ -242,19 +242,24 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             components::group([components::preference("Global shortcut", "Open the launcher from anywhere.",shortcut_control,p)],p),
             section("Setup",p),
             components::group([components::preference("Welcome setup", "Review the shortcut, theme and startup settings.", controls::control("Replay setup", Message::StartOnboarding, editable, Variant::Outline, controls::STANDARD,p),p)],p),
-            description("Changes are saved automatically and applied to the running launcher.", p),
+            description(if connected { "Changes are saved automatically. Live preferences apply to the running launcher." } else { "Changes are saved locally. Live preferences apply when the launcher starts." }, p),
         ]
         }
         Page::Appearance => {
             let selected = prefs.map_or("Unavailable", |v| v.appearance.theme.as_str());
-            let mut input = text_input("Absolute path to a theme file", &app.theme_input).padding(10).style(move |_, status| p.input(status));
+            let can_apply = app.custom_theme_can_apply();
+            let mut input = text_input("/path/to/theme.ron", &app.theme_input).padding(8).style(move |_, status| p.input(status));
             if editable { input = input.on_input(Message::ThemeInput); }
-            column![description("Choose how the launcher and Manager look. Selecting a theme saves it immediately.", p),
+            if can_apply { input = input.on_submit(Message::SaveTheme); }
+            let custom_active = !crate::preferences::custom_theme_input(selected).is_empty() && prefs.is_some();
+            let invalid_path = !app.theme_input.trim().is_empty() && !crate::preferences::custom_theme_valid(&app.theme_input);
+            let content = column![description("Choose how the launcher and Manager look. Selecting a theme saves it immediately.", p),
                 row![theme_card(false, app.dark.palette, p, selected == "forgejo-dark", editable), theme_card(true, app.light.palette, p, selected == "forgejo-light", editable)].spacing(m::MEDIUM),
                 section("Custom themes", p),
-                description(if selected != "forgejo-dark" && selected != "forgejo-light" && app.snapshot.theme.is_some() { "Custom theme active. Enter an absolute path to change it." } else { "Enter an absolute path to a RON theme (legacy TOML themes also work)." }, p),
-                components::group([row![input, controls::control("Apply theme", Message::SaveTheme, editable && app.theme_input.as_str() != selected, Variant::Primary, controls::STANDARD,p)].spacing(8).align_y(Alignment::Center).into()],p),
-            ]
+                description(if custom_active { "Custom theme selected. Enter another absolute path or select a built-in theme above." } else { "Enter an absolute path to a RON theme (legacy TOML themes also work)." }, p),
+                components::group([row![input, controls::control("Apply theme", Message::SaveTheme, can_apply, Variant::Primary, controls::STANDARD,p)].spacing(8).align_y(Alignment::Center).into()],p),
+            ];
+            if invalid_path { content.push(text("Enter an absolute file path, not a theme name.").size(m::CAPTION).color(p.danger)) } else { content }
         }
         Page::Shortcuts => {
             let mut content = column![description("Customize how you interact with the launcher.", p), section("Global shortcuts",p)];
@@ -346,7 +351,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 preference("Interface", "Rust native desktop application", "Iced / tiny-skia", p)],p),
             description("The Manager is a separate executable and terminates when its window is closed.", p)],
     };
-    layout.spacing(if app.page.area() == Area::Extensions { 10 } else { 16 }).width(Length::Fill).into()
+    layout.spacing(if app.page.area() == Area::Extensions { 10 } else if app.page == Page::General { 12 } else { 16 }).width(Length::Fill).into()
 }
 
 fn marketplace_toolbar(app: &App, p: Palette) -> Column<'_, Message> {
@@ -572,7 +577,7 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                     Kind::Select { options } => {
                         if discrete {
                             let id = field.id.clone(); let plugin = entry.id.clone();
-                            pick_list(options.iter().cloned().map(Choice).collect::<Vec<_>>(), Some(Choice(raw.to_owned())), move |value: Choice| Message::PluginSetting(plugin.clone(),id.clone(),value.0)).width(156).text_size(m::BODY).padding(6).into()
+                            pick_list(options.iter().cloned().map(Choice).collect::<Vec<_>>(), Some(Choice(raw.to_owned())), move |value: Choice| Message::PluginSetting(plugin.clone(),id.clone(),value.0)).width(156).text_size(m::BODY).padding(6).style(move |_, status| controls::select_style(p, status)).menu_style(move |_| controls::select_menu_style(p)).into()
                         } else {
                             container(row![text(display_option(raw)).size(m::BODY).color(p.muted).width(Length::Fill), components::chevron(&app.artwork, false, p)].align_y(Alignment::Center))
                                 .width(156).padding(6).style(move |_| p.surface_panel()).into()
@@ -732,12 +737,12 @@ fn shortcut_panel<'a>(shortcut: &str, p: Palette) -> Element<'a, Message> {
 
 fn theme_card(light: bool, sample: Palette, p: Palette, selected: bool, enabled: bool) -> Element<'static, Message> {
     let preview = container(column![
-        container(text("Search applications…").size(m::CAPTION).color(sample.muted)).padding(8).width(Length::Fill).style(move |_| sample.surface_panel()),
+        container(text("Search applications…").size(m::CAPTION).color(sample.muted)).padding(8).width(Length::Fill).style(move |_| sample.surface_panel().border(iced::Border {color: sample.accent, width: 1.0, radius: 6.0.into()})),
         container(row![text("›_").color(sample.accent_bright),text("Ghostty").size(m::BODY).color(sample.selection_text)].spacing(7)).padding(6).width(Length::Fill).style(move |_| iced::widget::container::Style::default().background(sample.selection).border(iced::Border {radius: 4.0.into(), ..Default::default()})),
         container(row![text("◎").color(sample.muted),text("Firefox").size(m::BODY).color(sample.foreground)].spacing(7)).padding([0,6]),
         container(text("")).width(Length::Fill).height(1).style(move |_| sample.divider()),
         row![text("»").color(sample.accent_bright).width(Length::Fill),keycap::key("enter",true,sample),text("Open").size(m::CAPTION).color(sample.muted)].spacing(4).align_y(Alignment::Center),
-    ].spacing(6)).padding(10).width(Length::Fill).style(move |_| sample.panel());
+    ].spacing(6)).padding(10).width(Length::Fill).style(move |_| sample.panel().border(iced::Border {color: sample.border, width: 1.0, radius: 8.0.into()}));
     button(column![preview, row![text(if light { "Forgejo Light" } else { "Forgejo Dark" }).size(m::BODY).color(p.foreground).width(Length::Fill),text(if selected { "✓ Active" } else { "" }).size(m::CAPTION).color(p.accent_bright)].align_y(Alignment::Center)].spacing(10))
         .padding(10).width(Length::Fill).style(move |_, status| { let mut style = controls::style(p, Variant::Outline,status); if selected { style.border.color = p.accent; style.background = Some(p.surface.into()); } style }).on_press_maybe((enabled && !selected).then(|| Message::Edit(Edit::Theme(if light { "forgejo-light" } else { "forgejo-dark" }.into())))).into()
 }

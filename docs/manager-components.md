@@ -119,3 +119,20 @@ pixels); no dependency, renderer, launcher, or keycap changes are introduced.
 
 The style regression test checks selected and disabled control colors for both
 built-in palettes; native layout and pixel rendering still require smoke tests.
+
+### Workflow recovery checks (Batch 28)
+
+- Built-in theme cards leave the custom path field empty. Only an absolute path
+  can be submitted from that field; the existing theme loader still validates
+  the file before saving. Invalid files should preserve the last applied theme.
+- When a save fails, retryable theme/shortcut input and extension drafts are
+  preserved only if their persisted baseline is unchanged. If a concurrent
+  edit or an unreadable snapshot is detected, review the refreshed values first.
+- Uninstall stays on the extension detail page until success. If removal fails,
+  review the refreshed installation state and the error before retrying.
+- A manual catalogue refresh reports success; the existing progress and failure
+  presentation is retained. Automatic refresh does not clear a save error or
+  start while an extension draft is dirty.
+- Verify Appearance and the extension select control in both built-in themes,
+  including opening and dismissing the dropdown. Test shortcut rejection and
+  offline preference saves, and replay the welcome setup.

@@ -25,6 +25,12 @@ pub fn inspect(paths: &Paths) -> Result<Vec<Entry>, String> {
     })
 }
 
+/// A failed write is safe to retry only against the same manifest and saved values.
+pub fn same_baseline(old: &Entry, new: &Entry) -> bool {
+    old.id == new.id && old.manifest.is_ok() && old.values.is_ok()
+        && old.manifest == new.manifest && old.values == new.values
+}
+
 pub type Draft = BTreeMap<String, String>;
 
 pub fn draft(values: &Values) -> Draft {
@@ -59,6 +65,19 @@ pub fn save(manifest: &Manifest, expected: &Values, values: &Values) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_requires_unchanged_persisted_baseline() {
+        let manifest = Manifest::from_reader(include_bytes!("../../../examples/plugin-fixture/plugin.ron").as_slice()).unwrap();
+        let defaults = resolve(&manifest.settings, &Values::new()).unwrap();
+        let old = Entry { id: manifest.id.clone(), icon: None, manifest: Ok(manifest), values: Ok(defaults), enabled: Ok(true), granted: None, rollback: None };
+        assert!(same_baseline(&old, &old));
+        let mut changed = old.clone();
+        changed.values.as_mut().unwrap().insert("precision".into(), Value::Integer(12));
+        assert!(!same_baseline(&old, &changed));
+        changed.values = Err("unavailable".into());
+        assert!(!same_baseline(&old, &changed));
+    }
 
     #[test]
     fn invalid_integer_drafts_are_never_saved() {

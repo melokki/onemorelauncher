@@ -47,6 +47,29 @@ pub fn icon(label: &'static str, message: Message, enabled: bool, p: Palette) ->
         .on_press_maybe(enabled.then_some(message)).into()
 }
 
+/// The field and its popup use the same palette and radius as other controls.
+pub fn select_style(p: Palette, status: iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
+    use iced::widget::pick_list::Status;
+    iced::widget::pick_list::Style {
+        text_color: if status == Status::Disabled { p.muted } else { p.foreground },
+        placeholder_color: p.muted,
+        handle_color: p.muted,
+        background: p.surface.into(),
+        border: Border { color: if matches!(status, Status::Hovered | Status::Opened { .. }) { p.accent } else { p.border }, width: 1.0, radius: RADIUS.into() },
+    }
+}
+
+pub fn select_menu_style(p: Palette) -> iced::overlay::menu::Style {
+    iced::overlay::menu::Style {
+        background: p.surface.into(),
+        border: Border { color: p.border, width: 1.0, radius: RADIUS.into() },
+        text_color: p.foreground,
+        selected_text_color: p.selection_text,
+        selected_background: p.selection.into(),
+        shadow: Default::default(),
+    }
+}
+
 /// Manager navigation is quieter than the launcher's keyboard selection.
 pub fn tab_style(p: Palette, selected: bool, status: button::Status) -> button::Style {
     let mut style = style(p, Variant::Ghost, status);
@@ -83,6 +106,19 @@ pub fn stepper(value: i64, decrement: Option<Message>, increment: Option<Message
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropdown_matches_shared_palette() {
+        use iced::widget::pick_list::Status;
+        for theme in [oml_design_system::LauncherTheme::dark().unwrap(), oml_design_system::LauncherTheme::light().unwrap()] {
+            let p = theme.palette;
+            let active = select_style(p, Status::Active);
+            assert_eq!(active.border.radius, RADIUS.into());
+            assert_eq!(active.text_color, p.foreground);
+            assert_eq!(select_style(p, Status::Hovered).border.color, p.accent);
+            assert_eq!(select_menu_style(p).selected_text_color, p.selection_text);
+        }
+    }
 
     #[test]
     fn navigation_and_disabled_controls_use_semantic_colors() {

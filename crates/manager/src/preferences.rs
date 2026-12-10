@@ -29,6 +29,16 @@ impl Edit {
     }
 }
 
+/// Built-in themes are selected by cards, not entered as file paths.
+pub fn custom_theme_input(theme: &str) -> &str {
+    if matches!(theme, "forgejo-dark" | "forgejo-light") { "" } else { theme }
+}
+
+pub fn custom_theme_valid(value: &str) -> bool {
+    let value = value.trim();
+    value.len() <= 4096 && !value.contains('\0') && std::path::Path::new(value).is_absolute()
+}
+
 pub fn save(expected: &Preferences, edit: Edit) -> Result<String, String> {
     let paths = Paths::for_user().map_err(|e| e.to_string())?;
     if matches!(&edit, Edit::Login(_) | Edit::CompleteOnboarding) {
@@ -142,6 +152,28 @@ mod tests {
         }
     }
     impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0.config); } }
+
+    #[test]
+    fn custom_theme_field_accepts_only_absolute_paths() {
+        assert_eq!(custom_theme_input("forgejo-dark"), "");
+        assert_eq!(custom_theme_input("forgejo-light"), "");
+        assert_eq!(custom_theme_input("/tmp/theme.ron"), "/tmp/theme.ron");
+        for invalid in ["", "forgejo-dark", "theme.ron", "~/theme.ron", "/tmp/\0theme.ron"] {
+            assert!(!custom_theme_valid(invalid));
+        }
+        assert!(custom_theme_valid(" /tmp/theme.ron "));
+        assert!(custom_theme_valid("/tmp/legacy.toml"));
+    }
+
+    #[test]
+    fn transport_failure_keeps_candidate_for_reconciliation() {
+        let t = Temp::new();
+        let old = Preferences::initialize(&t.0).unwrap();
+        let mut next = old.clone();
+        Edit::Tray(false).apply(&mut next);
+        assert!(transact(&t.0, &old, &next, || Err(io::Error::other("disconnected"))).is_err());
+        assert_eq!(Preferences::load(&t.0).unwrap(), next);
+    }
 
     #[test]
     fn completing_onboarding_preserves_existing_preferences() {

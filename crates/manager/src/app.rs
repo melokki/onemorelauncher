@@ -133,6 +133,8 @@ pub struct App {
     pub marketplace_clear_confirm: bool,
     marketplace_generation: u64,
     marketplace_auto_attempted: bool,
+    catalogue_manual_refresh: bool,
+    uninstalling_plugin: Option<String>,
     pub selected_plugin: Option<String>,
     pub plugin_draft: crate::plugin_settings::Draft,
     pub package_path: String,
@@ -214,7 +216,7 @@ impl App {
         let mut app = Self {
             page, marketplace: marketplace::cached().ok(), marketplace_review: None, marketplace_review_all: false, extension_search: String::new(), marketplace_progress: String::new(),
             marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, build_log_follow: true, build_failure: None, confirm_plugin_defaults: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
-            marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
+            marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, catalogue_manual_refresh: false, uninstalling_plugin: None, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] gallery: Default::default(),
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
@@ -290,30 +292,21 @@ impl App {
                 if generation == self.notice_generation && matches!(&self.notice, Some(Ok(message)) if message == &expected) { self.notice = None; }
             }
             Message::MarketplaceRefresh if !self.saving && !self.refreshing && self.page.area() == Area::Extensions => {
-                self.marketplace_auto_attempted = true;
-                self.marketplace_review_all = false;
-                self.marketplace_review = None;
-                self.marketplace_clear_confirm = false;
-                self.notice = None;
-                self.marketplace_progress = "Fetching official source catalogue…".into();
-                self.marketplace_loading = true;
-                self.catalogue_error = None;
-                self.build_logs_open = false;
-                self.building_plugin = None;
-                let (cancel, generation) = self.start_marketplace();
-                return marketplace_task(cancel, generation, |cancel, progress| {
-                    Message::MarketplaceLoaded(marketplace::discover(&cancel, progress).map_err(|error| error.to_string()))
-                });
+                return self.refresh_catalogue(true);
             }
             Message::MarketplaceLoaded(result) => {
                 self.saving = false;
                 self.marketplace_cancel = None;
                 self.marketplace_progress.clear();
                 let was_loading = self.marketplace_loading;
+                let manual_refresh = std::mem::take(&mut self.catalogue_manual_refresh);
                 self.marketplace_loading = false;
                 let plugin = self.building_plugin.take();
                 match result {
-                    Ok(catalogue) => { self.artwork.clear_icons(); self.marketplace = Some(catalogue); self.catalogue_error = None; }
+                    Ok(catalogue) => {
+                        self.artwork.clear_icons(); self.marketplace = Some(catalogue); self.catalogue_error = None;
+                        if manual_refresh { self.notice = Some(Ok("Extension catalogue refreshed.".into())); }
+                    }
                     Err(error) if was_loading => { self.catalogue_error = Some(error); self.build_logs_open = true; },
                     Err(error) => { self.build_failure = Some((plugin, error)); self.build_logs_open = true; self.refreshing = true; if self.close_pending { return iced::exit(); } return refresh(); },
                 }
@@ -453,7 +446,7 @@ impl App {
             Message::ConfirmPluginChange(id, change) if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.selected_plugin.as_ref() == Some(&id) && self.pending_plugin_change.as_ref() == Some(&(id.clone(), change)) => {
                 let Some(manifest) = self.plugin_entry().and_then(|entry| entry.manifest.as_ref().ok()).cloned() else { return Task::none(); };
                 self.pending_plugin_change = None;
-                if change == Change::Uninstall { self.page = Page::Installed; self.selected_plugin = None; }
+                if change == Change::Uninstall { self.uninstalling_plugin = Some(id); }
                 self.saving = true;
                 self.notice = None;
                 return operation(move || local_plugins::change_for_user(&manifest, change));
@@ -475,7 +468,7 @@ impl App {
             Message::PluginTextInput(plugin, id, value) if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.selected_plugin.as_ref() == Some(&plugin) => {
                 if let Some(current) = self.plugin_draft.get_mut(&id) { *current = value; }
             }
-            Message::DiscardPluginDraft if !self.saving && !self.refreshing => self.reset_plugin_draft(),
+            Message::DiscardPluginDraft if !self.saving && !self.refreshing => { self.reset_plugin_draft(); self.notice = None; }
             Message::PluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.confirm_plugin_defaults => {
                 self.confirm_plugin_defaults = false;
                 if let Some(entry) = self.plugin_entry() && let Ok(manifest) = &entry.manifest {
@@ -591,7 +584,7 @@ impl App {
             Message::ShortcutInput(value) if self.editable() => self.shortcut_input = value,
             Message::ThemeInput(value) if self.editable() => self.theme_input = value,
             Message::SaveShortcut if !self.recording_shortcut && self.shortcut_editable() => return self.edit(Edit::Shortcut(self.shortcut_input.clone())),
-            Message::SaveTheme => return self.edit(Edit::Theme(self.theme_input.clone())),
+            Message::SaveTheme if self.custom_theme_can_apply() => return self.edit(Edit::Theme(self.theme_input.clone())),
             Message::ConfirmReset if self.editable() && self.page == Page::Search && matches!(&self.snapshot.connection, Connection::Connected) => self.confirm_reset = true,
             Message::CancelReset => self.confirm_reset = false,
             Message::ResetHistory if self.editable() && self.confirm_reset && self.page == Page::Search && matches!(&self.snapshot.connection, Connection::Connected) => {
@@ -602,6 +595,19 @@ impl App {
             }
             Message::Saved(snapshot, result) => {
                 self.saving = false;
+                // Keep retryable input only when the persisted baseline is unchanged.
+                // A concurrent edit must be reviewed rather than overwritten on retry.
+                let retry_preferences = result.is_err() && self.snapshot.preferences.is_some()
+                    && self.snapshot.preferences == snapshot.preferences;
+                let preference_drafts = retry_preferences.then(|| (self.theme_input.clone(), self.shortcut_input.clone()));
+                let plugin_retry = if result.is_err() && self.page == Page::PluginDetail && self.plugin_dirty() {
+                    self.plugin_entry().cloned().map(|entry| (entry, self.plugin_draft.clone()))
+                } else { None };
+                let uninstall = self.uninstalling_plugin.take();
+                let leave_detail = result.is_ok() && self.page == Page::PluginDetail
+                    && uninstall.as_ref().is_some_and(|id| self.selected_plugin.as_ref() == Some(id));
+                if leave_detail { self.page = Page::Installed; self.selected_plugin = None; }
+
                 if self.finishing_onboarding {
                     self.finishing_onboarding = false;
                     if result.is_ok() { self.onboarding = None; self.page = Page::General; }
@@ -613,7 +619,16 @@ impl App {
                     other => Some(other),
                 };
                 self.install_snapshot(*snapshot);
+                if let Some((theme, shortcut)) = preference_drafts {
+                    self.theme_input = theme;
+                    self.shortcut_input = shortcut;
+                }
+                if let Some((old, draft)) = plugin_retry
+                    && self.plugin_entry().is_some_and(|new| crate::plugin_settings::same_baseline(&old, new)) {
+                    self.plugin_draft = draft;
+                }
                 if self.close_pending { return iced::exit(); }
+                if leave_detail { return Task::batch([reset_scroll(), self.maybe_refresh_catalogue()]); }
                 return self.maybe_refresh_catalogue();
             }
             _ => {}
@@ -636,10 +651,29 @@ impl App {
 
     fn maybe_refresh_catalogue(&mut self) -> Task<Message> {
         if self.page.area() == Area::Extensions && !self.saving && !self.refreshing && !self.marketplace_auto_attempted
-            && !self.marketplace.as_ref().is_some_and(Catalogue::fresh) {
-            return self.reduce(Message::MarketplaceRefresh);
+            && !self.marketplace.as_ref().is_some_and(Catalogue::fresh)
+            && !matches!(&self.notice, Some(Err(_))) && self.build_failure.is_none() && !self.plugin_dirty() {
+            return self.refresh_catalogue(false);
         }
         Task::none()
+    }
+
+    fn refresh_catalogue(&mut self, manual: bool) -> Task<Message> {
+        self.marketplace_auto_attempted = true;
+        self.marketplace_review_all = false;
+        self.marketplace_review = None;
+        self.marketplace_clear_confirm = false;
+        if manual { self.notice = None; }
+        self.catalogue_manual_refresh = manual;
+        self.marketplace_progress = "Fetching official source catalogue…".into();
+        self.marketplace_loading = true;
+        self.catalogue_error = None;
+        self.build_logs_open = false;
+        self.building_plugin = None;
+        let (cancel, generation) = self.start_marketplace();
+        marketplace_task(cancel, generation, |cancel, progress| {
+            Message::MarketplaceLoaded(marketplace::discover(&cancel, progress).map_err(|error| error.to_string()))
+        })
     }
 
     fn start_marketplace(&mut self) -> (Cancel, u64) {
@@ -660,6 +694,11 @@ impl App {
         !self.refreshing && !self.saving && self.snapshot.preferences.is_some()
     }
 
+    pub fn custom_theme_can_apply(&self) -> bool {
+        self.editable() && preferences::custom_theme_valid(&self.theme_input)
+            && self.snapshot.preferences.as_ref().is_some_and(|prefs| prefs.appearance.theme != self.theme_input.trim())
+    }
+
     fn install_snapshot(&mut self, snapshot: Snapshot) {
         self.recording_shortcut = false;
         if let Some(theme) = &snapshot.theme {
@@ -669,7 +708,7 @@ impl App {
         }
         if let Some(prefs) = &snapshot.preferences {
             self.shortcut_input = prefs.shortcuts.toggle_launcher.clone();
-            self.theme_input = prefs.appearance.theme.clone();
+            self.theme_input = preferences::custom_theme_input(&prefs.appearance.theme).to_owned();
         }
         self.artwork.clear_icons();
         self.snapshot = snapshot;
@@ -698,7 +737,7 @@ impl App {
                 self.notice = None;
                 operation(move || crate::plugin_settings::save(&manifest, &expected, &values))
             }
-            Ok(_) => Task::none(),
+            Ok(_) => { self.reset_plugin_draft(); self.notice = None; Task::none() },
             Err(error) => { self.notice = Some(Err(error)); Task::none() }
         }
     }
