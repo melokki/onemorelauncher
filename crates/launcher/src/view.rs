@@ -353,7 +353,7 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
                 .spacing(8).align_y(Alignment::Center));
         }
         let height = (state.fields.len() as u16 * 28 + 12).min(220);
-        header = header.push(iced::widget::scrollable(fields).height(height));
+        header = header.push(iced::widget::scrollable(fields).height(u32::from(height)));
     } else if let Some(preview) = &state.preview {
         if state.kind == PaletteKind::Details {
             header = header.push(iced::widget::scrollable(text(preview.as_str()).size(14).color(p.foreground)).height(170));
