@@ -1,4 +1,6 @@
 use crate::local_plugins::{self, Change, Preview};
+use crate::marketplace::{self, Catalogue, Cancel};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use crate::preferences::{self, Edit};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::{Size, Subscription, Task, window};
@@ -70,6 +72,10 @@ impl Connection {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    MarketplaceRefresh, MarketplaceLoaded(Result<Catalogue, String>),
+    MarketplaceSelect(String), MarketplaceCancelReview, MarketplaceInstall(String),
+    MarketplaceProgress(u64, String), MarketplaceFinished(Box<Snapshot>, Result<String, String>),
+    MarketplaceCancel, MarketplaceClearCache, MarketplaceConfirmClearCache, MarketplaceCancelClearCache,
     PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
     RequestPluginChange(String, Change), CancelPluginChange, ConfirmPluginChange(String, Change),
     SelectPlugin(String), PluginSetting(String, String, String), PluginDefaults, SavePluginSettings,
@@ -99,6 +105,12 @@ pub struct Snapshot {
 
 pub struct App {
     pub page: Page,
+    pub marketplace: Option<Catalogue>,
+    pub marketplace_review: Option<String>,
+    pub marketplace_progress: String,
+    pub marketplace_cancel: Option<Cancel>,
+    pub marketplace_clear_confirm: bool,
+    marketplace_generation: u64,
     pub selected_plugin: Option<String>,
     pub plugin_draft: crate::plugin_settings::Draft,
     pub package_path: String,
@@ -162,7 +174,8 @@ impl App {
         let dark = LauncherTheme::dark().expect("bundled theme tested");
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
-            page, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
+            page, marketplace: None, marketplace_review: None, marketplace_progress: String::new(),
+            marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
             refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
@@ -182,6 +195,70 @@ impl App {
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
             #[cfg(feature = "dev-tools")]
             Message::DeveloperFinished(benchmark, result) => self.developer.finish(benchmark, result),
+            Message::MarketplaceRefresh if !self.saving && !self.refreshing && self.page == Page::Discover => {
+                self.marketplace_review = None;
+                self.marketplace_clear_confirm = false;
+                self.notice = None;
+                self.marketplace_progress = "Fetching official source catalogue…".into();
+                let (cancel, generation) = self.start_marketplace();
+                return marketplace_task(cancel, generation, |cancel, progress| {
+                    Message::MarketplaceLoaded(marketplace::discover(&cancel, progress).map_err(|error| error.to_string()))
+                });
+            }
+            Message::MarketplaceLoaded(result) => {
+                self.saving = false;
+                self.marketplace_cancel = None;
+                self.marketplace_progress.clear();
+                match result {
+                    Ok(catalogue) => self.marketplace = Some(catalogue),
+                    Err(error) => self.notice = Some(Err(error)),
+                }
+                if self.close_pending { return iced::exit(); }
+            }
+            Message::MarketplaceSelect(id) if !self.saving && !self.refreshing && self.page == Page::Discover => {
+                if self.marketplace.as_ref().is_some_and(|c| c.offers.iter().any(|o| o.manifest.id == id)) {
+                    self.marketplace_review = Some(id);
+                    self.marketplace_clear_confirm = false;
+                    self.notice = None;
+                }
+            }
+            Message::MarketplaceCancelReview => self.marketplace_review = None,
+            Message::MarketplaceInstall(id) if !self.saving && !self.refreshing && self.page == Page::Discover && self.marketplace_review.as_ref() == Some(&id) => {
+                let Some(catalogue) = self.marketplace.clone() else { return Task::none(); };
+                self.marketplace_review = None;
+                self.notice = None;
+                self.marketplace_progress = "Preparing source build…".into();
+                self.selected_plugin = Some(id.clone());
+                let (cancel, generation) = self.start_marketplace();
+                return marketplace_task(cancel, generation, move |cancel, progress| {
+                    let result = marketplace::build_install(&catalogue, &id, &cancel, progress).map_err(|error| error.to_string());
+                    Message::MarketplaceFinished(Box::new(read_snapshot()), result)
+                });
+            }
+            Message::MarketplaceProgress(generation, progress) if self.marketplace_cancel.is_some() && self.marketplace_generation == generation => self.marketplace_progress = progress,
+            Message::MarketplaceFinished(snapshot, result) => {
+                self.saving = false;
+                self.marketplace_cancel = None;
+                self.marketplace_progress.clear();
+                if result.is_ok() { self.page = Page::Installed; }
+                self.notice = Some(result);
+                self.install_snapshot(*snapshot);
+                if self.close_pending { return iced::exit(); }
+            }
+            Message::MarketplaceCancel => {
+                if let Some(cancel) = &self.marketplace_cancel { cancel.store(true, Ordering::Release); }
+            }
+            Message::MarketplaceClearCache if !self.saving && !self.refreshing && self.page == Page::Discover => {
+                self.marketplace_clear_confirm = true;
+                self.marketplace_review = None;
+            }
+            Message::MarketplaceCancelClearCache => self.marketplace_clear_confirm = false,
+            Message::MarketplaceConfirmClearCache if !self.saving && !self.refreshing && self.marketplace_clear_confirm && self.page == Page::Discover => {
+                self.marketplace_clear_confirm = false;
+                self.saving = true;
+                self.notice = None;
+                return operation(marketplace::clear_build_cache);
+            }
             Message::PackagePath(path) if !self.saving && !self.refreshing && self.page == Page::Installation => {
                 self.package_path = path;
                 self.package_preview = None;
@@ -248,9 +325,11 @@ impl App {
                     Err(error) => self.notice = Some(Err(error)),
                 }
             }
-            Message::Navigate(page) => { self.page = page; self.confirm_reset = false; self.pending_plugin_change = None; }
+            Message::Navigate(page) => { self.marketplace_review = None; self.marketplace_clear_confirm = false; self.page = page; self.confirm_reset = false; self.pending_plugin_change = None; }
             Message::Activate(page) => {
                 if page == Page::Discover && !self.saving { self.onboarding = None; }
+                self.marketplace_review = None;
+                self.marketplace_clear_confirm = false;
                 self.page = page;
                 self.confirm_reset = false;
                 self.pending_plugin_change = None;
@@ -258,7 +337,10 @@ impl App {
             }
             Message::Opened(id) if id == self.id => return window::gain_focus(id),
             Message::Closed(id) if id == self.id => {
-                if self.saving { self.close_pending = true; }
+                if self.saving {
+                    self.close_pending = true;
+                    if let Some(cancel) = &self.marketplace_cancel { cancel.store(true, Ordering::Release); }
+                }
                 else { return iced::exit(); }
             }
             Message::Refresh if !self.refreshing && !self.saving => {
@@ -329,6 +411,14 @@ impl App {
         Task::none()
     }
 
+    fn start_marketplace(&mut self) -> (Cancel, u64) {
+        self.saving = true;
+        self.marketplace_generation = self.marketplace_generation.wrapping_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.marketplace_cancel = Some(cancel.clone());
+        (cancel, self.marketplace_generation)
+    }
+
     pub fn editable(&self) -> bool {
         !self.refreshing && !self.saving && self.snapshot.preferences.is_some()
     }
@@ -362,6 +452,23 @@ impl App {
         operation(move || preferences::save(&expected, edit))
     }
 
+}
+
+// A bounded best-effort progress stream and separate reliable completion channel.
+fn marketplace_task(cancel: Cancel, generation: u64, work: impl FnOnce(Cancel, Box<dyn FnMut(String)>) -> Message + Send + 'static) -> Task<Message> {
+    let (mut progress_tx, progress_rx) = mpsc::channel(8);
+    let (done_tx, done_rx) = oneshot::channel();
+    let worker = std::thread::Builder::new().name("oml-marketplace".into()).spawn(move || {
+        let progress = Box::new(move |line| { let _ = progress_tx.try_send(Message::MarketplaceProgress(generation, line)); });
+        let message = work(cancel, progress);
+        let _ = done_tx.send(message);
+    });
+    match worker {
+        Ok(_) => Task::batch([Task::run(progress_rx, std::convert::identity), Task::perform(async move {
+            done_rx.await.unwrap_or_else(|_| Message::MarketplaceLoaded(Err("Marketplace worker stopped; refresh Installed before retrying.".into())))
+        }, std::convert::identity)]),
+        Err(error) => Task::done(Message::MarketplaceLoaded(Err(error.to_string()))),
+    }
 }
 
 fn inspect_package(path: String) -> Task<Message> {

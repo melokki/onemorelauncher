@@ -116,3 +116,7 @@ test-plugin-settings:
 # Local package lifecycle without GUI or plugin execution.
 test-plugin-management:
     cargo test -p one-more-launcher-manager local_plugins::tests
+
+# Validate source catalogue parsing and cancellation without contacting GitHub.
+test-marketplace:
+    cargo test -p one-more-launcher-manager marketplace::tests

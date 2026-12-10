@@ -42,6 +42,11 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         };
         content = content.push(text(message.as_str()).size(m::BODY).color(color));
     }
+    if app.page != Page::Discover && app.marketplace_cancel.is_some() {
+        content = content.push(description("Marketplace operation running.", p))
+            .push(action("View progress", Message::Navigate(Page::Discover), true, p))
+            .push(action("Cancel marketplace operation", Message::MarketplaceCancel, true, p));
+    }
     content = content.push(page_content(app, p));
     let content = scrollable(content.padding(m::LARGE)).height(Length::Fill).width(Length::Fill);
     let status_color = match &app.snapshot.connection {
@@ -53,7 +58,7 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         text("●").size(10).color(status_color),
         text(app.snapshot.connection.label()).size(m::CAPTION).color(p.muted),
         text("").width(Length::Fill),
-        button(text(if app.saving { "Saving…" } else if app.refreshing { "Refreshing…" } else { "Refresh" }).size(m::CAPTION))
+        button(text(if app.marketplace_cancel.is_some() { "Marketplace busy…" } else if app.saving { "Saving…" } else if app.refreshing { "Refreshing…" } else { "Refresh" }).size(m::CAPTION))
             .padding([5, 9]).style(move |_, status| p.result(false, status))
             .on_press_maybe((!app.refreshing && !app.saving).then_some(Message::Refresh)),
         text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(m::CAPTION).color(p.muted),
@@ -123,7 +128,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             if !connected { content = content.push(description("Start the launcher to clear history safely.", p)); }
             content
         }
-        Page::Discover => empty_state("◇", "A smaller launcher. More possibilities.", "The official plugin catalogue is not connected yet. Optional Rust plugins will be available when the plugin SDK and distribution system are ready.", p),
+        Page::Discover => marketplace(app, p),
         Page::Installed => plugin_settings(app, p),
         Page::Installation => local_installation(app, p),
         Page::Diagnostics => {
@@ -151,12 +156,53 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 text(state.benchmark.as_str()).size(m::BODY).color(p.foreground),
                 description(if state.busy { "Measurement in progress…" } else { "Sample with the launcher hidden, then after opening and closing it. The Manager itself is included separately." }, p)]
         }
-        Page::Updates => empty_state("↻", "Updates, on your terms.", "Update checking and installation are not available yet. Manager makes no marketplace or update network requests.", p),
+        Page::Updates => empty_state("↻", "Updates, on your terms.", "Update checking and installation are not available yet. Marketplace refresh is explicit; automatic update checking is not implemented.", p),
         Page::About => column![text("»").size(64).color(p.accent_bright), description("Local-first. Lightweight. Extensible.", p),
             preference("Version", "Manager and launcher workspace version", env!("CARGO_PKG_VERSION"), p), divider(p),
             preference("Interface", "Rust native desktop application", "Iced / tiny-skia", p), divider(p), description("The Manager is a separate executable and terminates when its window is closed.", p)],
     };
     layout.spacing(16).width(Length::Fill).into()
+}
+
+fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
+    let idle = !app.saving && !app.refreshing;
+    let mut content = column![description("Official Rust plugins · compiled locally from the public source repository.", p),
+        row![action("Refresh official catalogue", Message::MarketplaceRefresh, idle, p),
+            action("Clear build cache…", Message::MarketplaceClearCache, idle, p)].spacing(m::SMALL),
+        description("Git and Cargo are required only to install from source. Nothing is downloaded or compiled automatically.", p)];
+    if let Some(cancel) = &app.marketplace_cancel {
+        content = content.push(section("Marketplace operation", p))
+            .push(action("Cancel", Message::MarketplaceCancel, !cancel.load(std::sync::atomic::Ordering::Acquire), p))
+            .push(text(app.marketplace_progress.as_str()).size(m::CAPTION).color(p.muted));
+    }
+    if app.marketplace_clear_confirm {
+        content = content.push(description("Remove Manager's shared compilation cache? Installed plugins, settings and Cargo's global cache are retained.", p))
+            .push(row![action("Cancel", Message::MarketplaceCancelClearCache, idle, p), action("Clear cache", Message::MarketplaceConfirmClearCache, idle, p)].spacing(m::SMALL));
+    }
+    let Some(catalogue) = &app.marketplace else {
+        return content.push(divider(p)).push(description("Refresh the official catalogue to discover extensions.", p));
+    };
+    content = content.push(divider(p)).push(text(format!("Source commit: {}", catalogue.revision)).size(m::CAPTION).color(p.muted))
+        .push(text(format!("Pinned SDK commit: {}", catalogue.core_revision)).size(m::CAPTION).color(p.muted));
+    if catalogue.offers.is_empty() { return content.push(description("No plugins in this catalogue.", p)); }
+    for offer in &catalogue.offers {
+        let manifest = &offer.manifest;
+        let installed = app.snapshot.plugins.as_ref().ok().is_some_and(|entries| entries.iter().any(|entry| entry.id == manifest.id));
+        content = content.push(divider(p)).push(text(manifest.name.as_str()).size(m::BODY).color(p.foreground))
+            .push(text(format!("{} · v{} · {:?}", manifest.publisher, manifest.version, manifest.lifecycle)).size(m::CAPTION).color(p.muted))
+            .push(description(manifest.description.as_str(), p));
+        if installed {
+            content = content.push(description("Installed. Manage it under Installed.", p));
+        } else if app.marketplace_review.as_ref() == Some(&manifest.id) {
+            content = content.push(text(format!("Requested capabilities: {:?}", manifest.capabilities)).size(m::CAPTION).color(p.muted))
+                .push(text(format!("cargo build --release --locked -p {} --bin {}", offer.package, manifest.executable)).size(m::CAPTION).color(p.muted))
+                .push(description("Building source can execute build scripts and procedural macros with your user permissions. Proceed only if you trust the official repository and its dependencies. The installed plugin remains disabled until you approve it.", p))
+                .push(row![action("Cancel", Message::MarketplaceCancelReview, idle, p), action("Build & install disabled", Message::MarketplaceInstall(manifest.id.clone()), idle, p)].spacing(m::SMALL));
+        } else {
+            content = content.push(action("Review & install…", Message::MarketplaceSelect(manifest.id.clone()), idle && app.snapshot.plugins.is_ok(), p));
+        }
+    }
+    content
 }
 
 fn local_installation(app: &App, p: Palette) -> Column<'_, Message> {

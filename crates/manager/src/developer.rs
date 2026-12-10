@@ -62,6 +62,8 @@ fn resources() -> Result<String, String> {
     }
     let pid = std::process::id();
     report.push_str(&format!("Manager (PID {pid})\n{}", sample(pid)));
+    report.push_str("\n\n");
+    report.push_str(&crate::marketplace::developer_report());
     Ok(report)
 }
 

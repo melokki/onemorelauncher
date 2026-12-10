@@ -4,6 +4,7 @@ mod app;
 mod preferences;
 mod plugin_settings;
 mod local_plugins;
+mod marketplace;
 mod startup;
 mod view;
 
