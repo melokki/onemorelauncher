@@ -8,12 +8,13 @@ use std::cell::OnceCell;
 pub mod controls;
 pub mod dropdown_menu;
 pub mod list_item;
+pub mod operation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Art { Loading, Empty, Current, Offline, Search, Package }
+pub enum Art { Loading, Empty, Current, Offline, Search, Package, ChevronDown, ChevronUp }
 
 #[derive(Default)]
-pub struct Artwork { handles: [OnceCell<image::Handle>; 6], icons: std::cell::RefCell<std::collections::BTreeMap<String, image::Handle>> }
+pub struct Artwork { handles: [OnceCell<image::Handle>; 8], icons: std::cell::RefCell<std::collections::BTreeMap<String, image::Handle>> }
 
 impl Artwork {
     pub fn get(&self, art: Art, p: Palette) -> image::Handle {
@@ -75,6 +76,13 @@ impl Painter {
     }
 }
 fn draw(art: Art, p: Palette) -> image::Handle {
+    if matches!(art, Art::ChevronDown | Art::ChevronUp) {
+        let mut b = Painter::new(32,32);
+        let (a,c) = if art == Art::ChevronUp { (20.0,12.0) } else { (12.0,20.0) };
+        b.line((8.0,a),(16.0,c),p.muted);
+        b.line((16.0,c),(24.0,a),p.muted);
+        return image::Handle::from_rgba(b.width,b.height,b.pixels);
+    }
     let small = art == Art::Package;
     let mut b = if small { Painter::new(88, 88) } else { Painter::new(360, 208) };
     if small { b.package(44.0,44.0,p); }
@@ -126,6 +134,23 @@ pub fn preference<'a>(title: &'a str, detail: &'a str, control: Element<'a, Mess
     row![labels, control].spacing(16).align_y(Alignment::Center).into()
 }
 
+/// A centred disclosure glyph, cached alongside theme-aware artwork.
+pub fn chevron(artwork: &Artwork, expanded: bool, p: Palette) -> Element<'static, Message> {
+    image(artwork.get(if expanded { Art::ChevronUp } else { Art::ChevronDown },p)).width(16).height(16).into()
+}
+
+pub fn accordion<'a>(artwork: &Artwork, title: &'static str, expanded: bool, message: Message, content: Option<Element<'a, Message>>, p: Palette) -> Element<'a, Message> {
+    let glyph = chevron(artwork,expanded,p);
+    let header = iced::widget::button(row![text(title).size(m::BODY).color(p.foreground).width(Length::Fill),glyph].align_y(Alignment::Center))
+        .width(Length::Fill).padding([8,12]).style(move |_, status| controls::style(p, controls::Variant::Ghost, status)).on_press(message);
+    let mut body = column![header].width(Length::Fill);
+    if let Some(content) = content.filter(|_| expanded) {
+        body = body.push(container(text("")).height(1).width(Length::Fill).style(move |_| p.divider()))
+            .push(container(content).padding(12).width(Length::Fill));
+    }
+    container(body).width(Length::Fill).style(move |_| p.surface_panel()).into()
+}
+
 pub fn permissions(capabilities: &[oml_plugin_sdk::manifest::Capability]) -> String {
     use oml_plugin_sdk::manifest::Capability;
     if capabilities.is_empty() { return "No host permissions requested".into(); }
@@ -142,7 +167,7 @@ mod tests {
     fn artwork_renders_and_reuses_handles_for_each_theme() {
         for theme in [oml_design_system::LauncherTheme::dark().unwrap(), oml_design_system::LauncherTheme::light().unwrap()] {
             let artwork = Artwork::default();
-            for art in [Art::Loading,Art::Empty,Art::Current,Art::Offline,Art::Search,Art::Package] {
+            for art in [Art::Loading,Art::Empty,Art::Current,Art::Offline,Art::Search,Art::Package,Art::ChevronDown,Art::ChevronUp] {
                 let a = artwork.get(art,theme.palette);
                 assert_eq!(a, artwork.get(art,theme.palette));
             }

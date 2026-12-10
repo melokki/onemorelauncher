@@ -1,6 +1,6 @@
 //! Manager layout. No colors are hardcoded here; all styles use the shared palette.
 use crate::app::{App, Area, Connection, Message, Page};
-use crate::components::{self, Art, controls::{self, Variant}, dropdown_menu::{self, Action}, list_item};
+use crate::components::{self, Art, controls::{self, Variant}, dropdown_menu::{self, Action}, list_item, operation::{self, Stage}};
 use crate::preferences::Edit;
 use iced::widget::{Column, button, column, container, row, scrollable, text, text_input, toggler, pick_list, stack, opaque, bottom_right, center};
 use iced::{Alignment, Element, Length, window};
@@ -41,6 +41,11 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         content = content.push(description("Marketplace operation running.", p))
             .push(action("View progress", Message::Navigate(Page::Discover), true, p))
             .push(action("Cancel marketplace operation", Message::MarketplaceCancel, true, p));
+    }
+    if let Some((id,_)) = &app.build_failure {
+        let visible_in_page = matches!(app.page, Page::Discover | Page::Installed | Page::ExtensionUpdates)
+            || (app.page == Page::PluginDetail && app.plugin_entry().is_some_and(|entry| id.as_ref().is_none_or(|id| id == &entry.id)));
+        if !visible_in_page { content = content.push(build_failure(app,p)); }
     }
     content = content.push(page_content(app, p));
     let content = scrollable(content.padding(m::LARGE))
@@ -288,7 +293,7 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
         nav("Installed", app.page == Page::Installed, Message::Navigate(Page::Installed), p),
         nav(if updates > 0 { format!("Updates ({updates})") } else { "Updates".into() }, app.page == Page::ExtensionUpdates, Message::Navigate(Page::ExtensionUpdates), p),
         text("").width(Length::Fill),
-        if updates > 0 && app.page == Page::ExtensionUpdates { action("Update all…", Message::MarketplaceUpdateAll, idle, p) } else { text("").into() }]
+        if updates > 1 && app.page == Page::ExtensionUpdates { action("Update all…", Message::MarketplaceUpdateAll, idle, p) } else { text("").into() }]
         .align_y(Alignment::Center).spacing(4);
     let mut content = column![toolbar];
     content = content.push(text_input("Search extensions…", &app.extension_search).on_input(Message::ExtensionSearch).padding(8).style(move |_, status| p.input(status)))
@@ -340,14 +345,14 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
         } else { container(labels).padding([4,6]).width(Length::Fill).into() };
         let mut line = row![left].spacing(6).align_y(Alignment::Center);
         if building {
-            line = line.push(action("Cancel", Message::MarketplaceCancel, app.marketplace_cancel.as_ref().is_some_and(|c| !c.load(std::sync::atomic::Ordering::Acquire)), p));
+            line = line.push(text("Working…").size(m::CAPTION).color(p.muted));
         } else if update { line = line.push(extension_action("Update", Message::MarketplaceSelect(id.into()), idle, p)); }
         else if entry.is_none() { line = line.push(extension_action("Install", Message::MarketplaceSelect(id.into()), idle, p)); }
         content = content.push(list_item::item(line.padding([0,6]).width(Length::Fill).into(), p));
-        if building { build_visible = true; content = content.push(build_progress(app, p, false)); }
+        if building { build_visible = true; content = content.push(build_progress(app, p)); }
         content = content.push(divider(p));
     }
-    if app.marketplace_cancel.is_some() && !app.marketplace_loading && !build_visible { content = content.push(build_progress(app, p, true)); }
+    if app.marketplace_cancel.is_some() && !app.marketplace_loading && !build_visible { content = content.push(build_progress(app, p)); }
     if visible == 0 {
         let (art,title,detail) = if app.page != Page::Installed && app.marketplace.is_none() && app.marketplace_loading {
             (Art::Loading,"Discovering extensions","Retrieving the official catalogue…")
@@ -362,32 +367,50 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
         if art == Art::Offline { content = content.push(container(action("Try again",Message::MarketplaceRefresh,idle,p)).width(Length::Fill).align_x(iced::alignment::Horizontal::Center)); }
         else if app.page == Page::Installed && query.is_empty() { content = content.push(container(action("Explore extensions",Message::Navigate(Page::Discover),true,p)).width(Length::Fill).align_x(iced::alignment::Horizontal::Center)); }
     }
-    if app.marketplace_loading { content = content.push(row![text("↻").color(p.accent_bright),text("Checking the official catalogue…").size(m::CAPTION).color(p.muted).width(Length::Fill),action("Cancel",Message::MarketplaceCancel,app.marketplace_cancel.as_ref().is_some_and(|c| !c.load(std::sync::atomic::Ordering::Acquire)),p)].spacing(6).align_y(Alignment::Center)); }
+    if app.marketplace_loading { content = content.push(build_progress(app, p)); }
     else if let Some(error) = &app.catalogue_error {
         content = content.push(row![text(if app.marketplace.is_some() { "Refresh failed · Showing saved catalogue" } else { "Catalogue refresh failed" }).size(m::CAPTION).color(p.warning).width(Length::Fill),
-            action(if app.build_logs_open { "Hide details" } else { "Details" },Message::ToggleBuildLogs,true,p)].align_y(Alignment::Center));
-        if app.build_logs_open { content = content.push(text(error.as_str()).size(m::CAPTION).color(p.muted)); }
+            action(if app.build_logs_open { "Hide details" } else { "Details" },Message::ToggleBuildLogs,app.marketplace_cancel.is_none() && app.build_failure.is_none(),p)].align_y(Alignment::Center));
+        if app.build_logs_open && app.marketplace_cancel.is_none() && app.build_failure.is_none() { content = content.push(operation::console(error, app.build_log_follow, p)); }
     } else if let Some(catalogue) = &app.marketplace {
         content = content.push(text(catalogue.status_label()).size(m::CAPTION).color(p.muted));
     }
+    if app.build_failure.is_some() { content = content.push(build_failure(app,p)); }
     content
 }
 
-fn build_progress(app: &App, p: Palette, cancel: bool) -> Element<'_, Message> {
-    let phase = app.marketplace_progress.lines().next().unwrap_or("Preparing build…");
-    let phase = if phase.is_empty() { "Preparing build…".into() }
-        else if phase.starts_with("Compiling selected plugin") {
-            let name = app.building_plugin.as_deref().and_then(|id| app.marketplace.as_ref()?.offers.iter().find(|offer| offer.manifest.id == id)).map_or("extension", |offer| offer.manifest.name.as_str());
-            format!("Building {name}…")
-        } else { phase.to_owned() };
-    let mut heading = row![text("↻").size(17).color(p.accent_bright), text(phase).size(m::BODY).color(p.foreground).width(Length::Fill),
-        action(if app.build_logs_open { "Hide details" } else { "Details" }, Message::ToggleBuildLogs, true, p)].spacing(6).align_y(Alignment::Center);
-    if cancel { heading = heading.push(action("Cancel", Message::MarketplaceCancel, app.marketplace_cancel.as_ref().is_some_and(|c| !c.load(std::sync::atomic::Ordering::Acquire)), p)); }
-    let mut body = column![heading].spacing(6);
-    if app.build_logs_open {
-        body = body.push(scrollable(text(app.marketplace_progress.as_str()).size(m::CAPTION).color(p.muted)).height(100));
+fn build_progress(app: &App, p: Palette) -> Element<'_, Message> {
+    let phase = app.marketplace_progress.lines().next().unwrap_or("Preparing source build…");
+    let stage = Stage::from_phase(phase);
+    let name = app.building_plugin.as_deref().and_then(|id| app.marketplace.as_ref()?.offers.iter().find(|offer| offer.manifest.id == id)).map(|offer| offer.manifest.name.as_str());
+    let title = if app.marketplace_loading { "Refreshing catalogue".to_owned() }
+        else if let Some(name) = name {
+            let installed = app.building_plugin.as_deref().is_some_and(|id| app.snapshot.plugins.as_ref().is_ok_and(|entries| entries.iter().any(|entry| entry.id == id)));
+            format!("{} {name}", if installed { "Updating" } else { "Installing" })
+        }
+        else { "Updating extensions".to_owned() };
+    let cancelling = app.marketplace_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+    let can_cancel = !cancelling && (stage != Stage::Install || app.building_plugin.is_none());
+    let status = if cancelling { "Cancelling…" } else if app.marketplace_loading { "Checking the official repository…" } else { stage.label() };
+    let heading = row![column![text(title).size(m::BODY).color(p.foreground), text(status).size(m::CAPTION).color(p.muted)].spacing(3).width(Length::Fill),
+        action(if app.build_logs_open { "Hide details" } else { "Details" }, Message::ToggleBuildLogs, true, p),
+        controls::control(if stage == Stage::Install && app.building_plugin.is_none() && !app.marketplace_loading { "Cancel remaining" } else { "Cancel" }, Message::MarketplaceCancel, can_cancel, Variant::Outline, controls::COMPACT, p)]
+        .spacing(6).align_y(Alignment::Center);
+    let mut body = column![heading, operation::indicator(stage, app.marketplace_loading, p)].spacing(8).width(Length::Fill);
+    if !app.marketplace_loading {
+        body = body.push(text(format!("Stage {} of 5", stage.index()+1)).size(m::CAPTION).color(p.muted));
     }
-    container(body).padding([5,10]).width(Length::Fill).style(move |_| p.surface_panel()).into()
+    if app.build_logs_open { body = body.push(operation::console(&app.marketplace_progress, app.build_log_follow, p)); }
+    container(body).padding(10).width(Length::Fill).style(move |_| p.surface_panel()).into()
+}
+
+fn build_failure(app: &App, p: Palette) -> Element<'_, Message> {
+    let Some((_, error)) = &app.build_failure else { return text("").into(); };
+    let mut body = column![row![text("Extension operation did not complete").size(m::BODY).color(p.danger).width(Length::Fill),
+        action(if app.build_logs_open { "Hide details" } else { "Details" }, Message::ToggleBuildLogs, true, p),
+        action("Dismiss", Message::DismissBuildFailure, true,p)].align_y(Alignment::Center).spacing(6)].spacing(8).width(Length::Fill);
+    if app.build_logs_open { body = body.push(operation::console(error, app.build_log_follow,p)); }
+    container(body).padding(10).width(Length::Fill).style(move |_| p.surface_panel()).into()
 }
 
 fn local_installation(app: &App, p: Palette) -> Column<'_, Message> {
@@ -436,7 +459,7 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
         column![text(manifest.name.as_str()).size(24).color(p.foreground), text(format!("{} · v{} · {}", manifest.publisher, manifest.version, status)).size(m::CAPTION).color(p.muted),
             text(manifest.description.as_str()).size(m::CAPTION).color(p.muted)].spacing(3).width(Length::Fill),
         controls::with_tooltip(toggle.into(), match &entry.enabled { Ok(true) => "Extension enabled", Ok(false) => "Extension disabled", Err(_) => "Extension unavailable" }, p), menu].spacing(10).align_y(Alignment::Center));
-    if detail_building(app) { content = content.push(build_progress(app, p, true)); }
+    if detail_building(app) { content = content.push(build_progress(app, p)); }
     else if let Some(offer) = offer.filter(|o| crate::marketplace::newer(&manifest.version, &o.manifest.version)) {
         let update = row![text("↑").size(20).color(p.accent_bright),
             column![text(format!("Version {} available", offer.manifest.version)).size(controls::FONT).color(p.foreground),
@@ -444,6 +467,9 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
             extension_action("Update", Message::MarketplaceSelect(entry.id.clone()), discrete, p)]
             .align_y(Alignment::Center).spacing(10);
         content = content.push(container(update).padding([8,10]).width(Length::Fill).style(move |_| p.surface_panel()));
+    }
+    if app.build_failure.as_ref().is_some_and(|(id,_)| id.as_ref().is_none_or(|id| id == &entry.id)) {
+        content = content.push(build_failure(app,p));
     }
     if let Err(error) = &entry.enabled { content = content.push(text(error.as_str()).color(p.danger)); }
     if entry.values.is_ok() {
@@ -479,8 +505,11 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                     Kind::Select { options } => {
                         if discrete {
                             let id = field.id.clone(); let plugin = entry.id.clone();
-                            pick_list(options.iter().cloned().map(Choice).collect::<Vec<_>>(), Some(Choice(raw.to_owned())), move |value: Choice| Message::PluginSetting(plugin.clone(),id.clone(),value.0)).width(156).padding(6).into()
-                        } else { text(display_option(raw)).size(m::BODY).color(p.muted).into() }
+                            pick_list(options.iter().cloned().map(Choice).collect::<Vec<_>>(), Some(Choice(raw.to_owned())), move |value: Choice| Message::PluginSetting(plugin.clone(),id.clone(),value.0)).width(156).text_size(m::BODY).padding(6).into()
+                        } else {
+                            container(row![text(display_option(raw)).size(m::BODY).color(p.muted).width(Length::Fill), components::chevron(&app.artwork, false, p)].align_y(Alignment::Center))
+                                .width(156).padding(6).style(move |_| p.surface_panel()).into()
+                        }
                     }
                     Kind::Text { .. } | Kind::Integer { .. } => {
                         let mut input = text_input("Value",raw).width(180).padding(7).style(move |_,status| p.input(status));
@@ -496,20 +525,20 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
             let mut tools = row![text("").width(Length::Fill)].spacing(6).align_y(Alignment::Center);
             if dirty && !app.saving {
                 tools = tools.push(action("Discard", Message::DiscardPluginDraft, editable, p)).push(extension_action("Apply",Message::SavePluginSettings,editable,p));
-            } else { tools = tools.push(text(if app.saving { "Saving…" } else if matches!(&app.notice,Some(Err(_))) { "Review save error" } else { "Saved automatically" }).size(m::CAPTION).color(p.muted)); }
+            } else { tools = tools.push(text(if app.marketplace_cancel.is_some() { "Preferences temporarily locked" } else if app.saving { "Saving…" } else if matches!(&app.notice,Some(Err(_))) { "Review save error" } else { "Saved automatically" }).size(m::CAPTION).color(p.muted)); }
             content = content.push(tools);
             if dirty && !app.saving { content = content.push(text("Apply or discard text edits before changing other settings. Unapplied text is discarded when leaving this page.").size(m::CAPTION).color(p.muted)); }
         } else { content = content.push(description("This extension has no preferences.",p)); }
     } else if let Err(error) = &entry.values {
         content = content.push(text(error.as_str()).color(p.danger)).push(description("Existing settings were not overwritten.",p));
     }
-    content = content.push(divider(p)).push(action(if app.advanced_open { "⌄ Advanced information" } else { "› Advanced information" }, Message::ToggleAdvanced,true,p));
-    if app.advanced_open {
+    let advanced = if app.advanced_open {
         let lifecycle = match manifest.lifecycle { oml_plugin_sdk::manifest::Lifecycle::OnDemand => "On demand", oml_plugin_sdk::manifest::Lifecycle::Session => "Session", oml_plugin_sdk::manifest::Lifecycle::Background => "Background" };
         let mut info = column![info_row("Permissions", components::permissions(&manifest.capabilities),p), info_row("Lifecycle",lifecycle,p)].spacing(8);
         if let Some(previous) = &entry.rollback { info = info.push(info_row("Previous version",previous.version.clone(),p)); }
-        content = content.push(container(info).padding(12).width(Length::Fill).style(move |_| p.surface_panel()));
-    }
+        Some(info.into())
+    } else { None };
+    content = content.push(components::accordion(&app.artwork, "Advanced information", app.advanced_open, Message::ToggleAdvanced, advanced,p));
     content
 }
 

@@ -17,7 +17,47 @@ impl TrayIcon {
 
 // A label only, not a second accelerator registration.
 fn open_label(shortcut: Option<&str>) -> String {
-    shortcut.map_or_else(|| "Open Launcher".into(), |key| format!("Open Launcher ({key})"))
+    shortcut.map_or_else(|| "Open Launcher".into(), |key| {
+        #[cfg(target_os = "macos")]
+        let key = macos_shortcut(key);
+        format!("Open Launcher ({key})")
+    })
+}
+
+// Display only: the existing global-hotkey registration remains the single owner.
+#[cfg(any(target_os = "macos", test))]
+fn macos_shortcut(shortcut: &str) -> String {
+    let mut modifiers = [false; 4];
+    let mut key = None;
+    for part in shortcut.split('+').map(str::trim) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers[0] = true,
+            "alt" | "option" => modifiers[1] = true,
+            "shift" => modifiers[2] = true,
+            "super" | "cmd" | "command" | "meta" => modifiers[3] = true,
+            _ if key.is_none() && !part.is_empty() => key = Some(part),
+            _ => return shortcut.to_owned(),
+        }
+    }
+    let Some(key) = key else { return shortcut.to_owned(); };
+    let mut label = String::new();
+    for (enabled, glyph) in modifiers.into_iter().zip(['⌃','⌥','⇧','⌘']) {
+        if enabled { label.push(glyph); }
+    }
+    match key.to_ascii_lowercase().as_str() {
+        "space" => label.push_str("Space"),
+        "enter" | "return" => label.push('↩'),
+        "escape" | "esc" => label.push('⎋'),
+        "tab" => label.push('⇥'),
+        "backspace" => label.push('⌫'),
+        "delete" => label.push('⌦'),
+        "arrowup" | "up" => label.push('↑'),
+        "arrowdown" | "down" => label.push('↓'),
+        "arrowleft" | "left" => label.push('←'),
+        "arrowright" | "right" => label.push('→'),
+        _ => label.push_str(&key.to_uppercase()),
+    }
+    label
 }
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent, menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem}};
 
@@ -110,9 +150,20 @@ mod tests {
         assert_eq!(action_for_id("oml.about"), Some(Action::Manager(Page::About)));
         assert_eq!(action_for_id("oml.reload"), None);
         assert_eq!(open_label(None), "Open Launcher");
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(open_label(Some("ctrl+shift+space")), "Open Launcher (ctrl+shift+space)");
+        #[cfg(target_os = "macos")]
+        assert_eq!(open_label(Some("ctrl+shift+space")), "Open Launcher (⌃⇧Space)");
         assert_eq!(action_for_id("oml.quit"), Some(Action::Launcher(Command::Quit)));
         assert_eq!(action_for_id("unknown"), None);
+    }
+
+    #[test]
+    fn macos_shortcut_uses_standard_modifier_order() {
+        assert_eq!(macos_shortcut("ctrl+space"), "⌃Space");
+        assert_eq!(macos_shortcut("cmd+shift+ctrl+alt+a"), "⌃⌥⇧⌘A");
+        assert_eq!(macos_shortcut("ctrl+arrowleft"), "⌃←");
+        assert_eq!(macos_shortcut("ctrl+"), "ctrl+");
     }
 
     #[test]

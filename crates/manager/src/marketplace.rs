@@ -301,6 +301,7 @@ pub fn discover(cancel: &Cancel, mut progress: impl FnMut(String)) -> io::Result
 }
 
 pub fn build_install(catalogue: &Catalogue, id: &str, expected: Option<&Manifest>, enable: bool, cancel: &Cancel, mut progress: impl FnMut(String)) -> io::Result<String> {
+    progress("Preparing source build…".into());
     let fetched;
     let catalogue = if catalogue.checkout.is_none() {
         fetched = discover(cancel, &mut progress)?;
@@ -355,6 +356,7 @@ pub fn build_install(catalogue: &Catalogue, id: &str, expected: Option<&Manifest
     run(cargo.current_dir(&source).args(["build", "--release", "--locked", "-p", &offer.package, "--bin", &manifest.executable, "--target-dir"]).arg(&target),
         "Compiling selected plugin (release)", &work.join("command.log"), Duration::from_secs(900), cancel, &mut progress)?;
     cancelled(cancel)?;
+    progress("Validating built package…".into());
     let staging = work.join("package");
     if staging.exists() { fs::remove_dir_all(&staging)?; }
     oml_config::private_directory(&staging)?;

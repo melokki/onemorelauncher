@@ -76,6 +76,7 @@ pub enum Message {
     MarketplaceSelect(String), MarketplaceCancelReview, MarketplaceInstall(String, bool),
     MarketplaceUpdateAll, MarketplaceConfirmAll,
     ExtensionSearch(String), ToggleAdvanced, ToggleBuildLogs, DismissNotice(u64, String), DismissCurrentNotice, RequestPluginDefaults, CancelDialog, FocusNext(bool), Quit,
+    BuildLogScrolled(f32), FollowBuildLog, CopyBuildLog(String), DismissBuildFailure,
     MarketplaceProgress(u64, String), MarketplaceFinished(Box<Snapshot>, Result<String, String>),
     MarketplaceCancel, MarketplaceClearCache, MarketplaceConfirmClearCache, MarketplaceCancelClearCache,
     PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
@@ -116,6 +117,8 @@ pub struct App {
     pub catalogue_error: Option<String>,
     pub building_plugin: Option<String>,
     pub build_logs_open: bool,
+    pub build_log_follow: bool,
+    pub build_failure: Option<(Option<String>, String)>,
     pub confirm_plugin_defaults: bool,
     pub advanced_open: bool,
     pub detail_origin: Page,
@@ -196,7 +199,7 @@ impl App {
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
             page, marketplace: marketplace::cached().ok(), marketplace_review: None, marketplace_review_all: false, extension_search: String::new(), marketplace_progress: String::new(),
-            marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, confirm_plugin_defaults: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
+            marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, build_log_follow: true, build_failure: None, confirm_plugin_defaults: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
             marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
@@ -242,7 +245,14 @@ impl App {
             Message::FocusNext(reverse) => return if reverse { iced::widget::operation::focus_previous() } else { iced::widget::operation::focus_next() },
             Message::DismissCurrentNotice => self.notice = None,
             Message::ToggleAdvanced => self.advanced_open = !self.advanced_open,
-            Message::ToggleBuildLogs => self.build_logs_open = !self.build_logs_open,
+            Message::ToggleBuildLogs => {
+                self.build_logs_open = !self.build_logs_open;
+                if self.build_logs_open { self.build_log_follow = true; return follow_build_log(); }
+            }
+            Message::BuildLogScrolled(distance_from_end) => self.build_log_follow = distance_from_end <= 2.0,
+            Message::FollowBuildLog => { self.build_log_follow = true; return follow_build_log(); }
+            Message::CopyBuildLog(output) => return iced::clipboard::write(output),
+            Message::DismissBuildFailure => self.build_failure = None,
             Message::DismissNotice(generation, expected) => {
                 if generation == self.notice_generation && matches!(&self.notice, Some(Ok(message)) if message == &expected) { self.notice = None; }
             }
@@ -268,13 +278,14 @@ impl App {
                 self.marketplace_progress.clear();
                 let was_loading = self.marketplace_loading;
                 self.marketplace_loading = false;
-                self.building_plugin = None;
+                let plugin = self.building_plugin.take();
                 match result {
                     Ok(catalogue) => { self.artwork.clear_icons(); self.marketplace = Some(catalogue); self.catalogue_error = None; }
-                    Err(error) if was_loading => self.catalogue_error = Some(error),
-                    Err(error) => { self.notice = Some(Err(error)); self.refreshing = true; if self.close_pending { return iced::exit(); } return refresh(); },
+                    Err(error) if was_loading => { self.catalogue_error = Some(error); self.build_logs_open = true; },
+                    Err(error) => { self.build_failure = Some((plugin, error)); self.build_logs_open = true; self.refreshing = true; if self.close_pending { return iced::exit(); } return refresh(); },
                 }
                 if self.close_pending { return iced::exit(); }
+                if self.catalogue_error.is_some() { return follow_build_log(); }
             }
             Message::ExtensionSearch(query) => self.extension_search = query,
             Message::MarketplaceSelect(id) if !self.saving && !self.refreshing && self.marketplace_target(&id) => {
@@ -308,7 +319,7 @@ impl App {
                     Message::MarketplaceFinished(Box::new(read_snapshot()), result)
                 });
             }
-            Message::MarketplaceUpdateAll if !self.saving && !self.refreshing && self.page == Page::ExtensionUpdates && self.update_count() > 0 => {
+            Message::MarketplaceUpdateAll if !self.saving && !self.refreshing && self.page == Page::ExtensionUpdates && self.update_count() > 1 => {
                 self.marketplace_review = None;
                 self.marketplace_review_all = true;
             }
@@ -336,17 +347,27 @@ impl App {
                     Message::MarketplaceFinished(Box::new(read_snapshot()), result)
                 });
             }
-            Message::MarketplaceProgress(generation, progress) if self.marketplace_cancel.is_some() && self.marketplace_generation == generation => self.marketplace_progress = progress,
+            Message::MarketplaceProgress(generation, progress) if self.marketplace_cancel.is_some() && self.marketplace_generation == generation => {
+                if self.marketplace_progress != progress {
+                    self.marketplace_progress = progress;
+                    if self.build_logs_open && self.build_log_follow { return follow_build_log(); }
+                }
+            }
             Message::MarketplaceFinished(snapshot, result) => {
                 self.saving = false;
                 self.marketplace_cancel = None;
                 self.marketplace_progress.clear();
                 self.marketplace_loading = false;
-                self.building_plugin = None;
-                self.build_logs_open = false;
-                self.notice = Some(result.map(|notice| compact_build_notice(&notice)));
+                let plugin = self.building_plugin.take();
+                self.build_logs_open = result.is_err();
+                self.build_log_follow = true;
+                match result {
+                    Ok(notice) => self.notice = Some(Ok(compact_build_notice(&notice))),
+                    Err(error) => self.build_failure = Some((plugin, error)),
+                }
                 self.install_snapshot(*snapshot);
                 if self.close_pending { return iced::exit(); }
+                if self.build_failure.is_some() { return follow_build_log(); }
                 return Task::none();
             }
             Message::MarketplaceCancel => {
@@ -568,6 +589,8 @@ impl App {
 
     fn start_marketplace(&mut self) -> (Cancel, u64) {
         self.saving = true;
+        self.build_failure = None;
+        self.build_log_follow = true;
         self.marketplace_generation = self.marketplace_generation.wrapping_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
         self.marketplace_cancel = Some(cancel.clone());
@@ -650,6 +673,10 @@ impl App {
 fn marketplace_target(page: Page, selected: Option<&str>, dirty: bool, id: &str) -> bool {
     matches!(page, Page::Discover | Page::Installed | Page::ExtensionUpdates)
         || (page == Page::PluginDetail && selected == Some(id) && !dirty)
+}
+
+fn follow_build_log() -> Task<Message> {
+    iced::widget::operation::snap_to(iced::widget::Id::new(crate::components::operation::LOG_SCROLL), iced::widget::scrollable::RelativeOffset::START)
 }
 
 pub const CONTENT_SCROLL: &str = "manager-content";
