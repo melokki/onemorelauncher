@@ -47,9 +47,9 @@ The first process runs in the foreground for development logs but does not read 
 | `close` | Dismiss without terminating |
 | `status` | Check IPC response, not window visibility |
 | `dark` / `light` | Select a built-in theme in the running process |
-| `quit` | Request daemon shutdown |
+| `quit` | Stop launcher and Manager |
 
-Only open/toggle/start can create an instance. A command acknowledgement means it was queued, not that painting or shutdown has completed. After `quit`, wait for the first process to exit before restarting. A failed acknowledgement may mean the outcome is unknown; do not blindly retry toggle. `just toggle`, `just status` and `just quit` are shortcuts for the release binary. Startup flags are accepted only when creating a daemon; quit before changing them.
+Only open/toggle/start can create an instance. A command acknowledgement means it was queued, not that painting or shutdown has completed. Since Batch 20, `quit` waits for both instance locks to release (bounded timeouts). A failed acknowledgement may mean the outcome is unknown; do not blindly retry toggle. `just toggle`, `just status` and `just quit` are shortcuts for the release binary. Startup flags are accepted only when creating a daemon; quit before changing them.
 
 ## Global activation
 
@@ -380,3 +380,14 @@ query. No plugins are installed or enabled automatically. See
 ## Official plugins
 
 See [official plugin development](docs/official-plugins.md) for the separate workspace and Calculator reference plugin.
+
+## Batch 20 — Extensions and coordinated shutdown
+
+Extensions automatically loads its last catalogue and refreshes on entry when stale.
+Use All / Installed / Updates, choose Install or Update, and open Settings for a
+dedicated plugin page. Build & enable combines installation and explicit approval.
+Updates retain one previous package for rollback; incompatible settings reject the
+replacement and new capabilities require explicit approval. See
+[official plugin documentation](docs/official-plugins.md) for the workflow and
+filesystem recovery limitations. System → Storage & caches manages build artifacts.
+CLI and tray Quit now close both applications without killing processes by name.

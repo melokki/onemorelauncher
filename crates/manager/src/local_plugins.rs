@@ -31,15 +31,13 @@ pub fn inspect(source: &Path) -> io::Result<Preview> {
 struct Staging(PathBuf);
 impl Drop for Staging { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
-fn install(paths: &Paths, expected: &Preview) -> io::Result<()> {
+fn stage(paths: &Paths, expected: &Preview) -> io::Result<Staging> {
     let fresh = inspect(&expected.source)?;
     if fresh.manifest != expected.manifest || fresh.bytes != expected.bytes { return Err(invalid("Package changed; inspect it again")); }
     oml_config::private_directory(&paths.config)?;
     let root = paths.config.join("plugins");
     match fs::create_dir(&root) { Ok(()) => {}, Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}, Err(e) => return Err(e) }
     if !fs::symlink_metadata(&root)?.is_dir() { return Err(invalid("Invalid plugin directory")); }
-    let dest = root.join(&fresh.manifest.id);
-    match fs::symlink_metadata(&dest) { Ok(_) => return Err(invalid("Plugin already exists; uninstall it first")), Err(e) if e.kind() == io::ErrorKind::NotFound => {}, Err(e) => return Err(e) }
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
     let staging = root.join(format!(".stage-{}-{nonce}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&staging)?;
@@ -52,16 +50,109 @@ fn install(paths: &Paths, expected: &Preview) -> io::Result<()> {
     if copied != fresh.bytes || copied > MAX_BINARY { return Err(invalid("Executable changed during copy")); }
     output.sync_all()?;
     drop(output);
+    Ok(guard)
+}
+
+fn install(paths: &Paths, expected: &Preview) -> io::Result<()> {
+    let guard = stage(paths, expected)?;
+    let dest = paths.config.join("plugins").join(&expected.manifest.id);
+    match fs::symlink_metadata(&dest) { Err(e) if e.kind() == io::ErrorKind::NotFound => {}, Err(e) => return Err(e), Ok(_) => return Err(invalid("Plugin already exists")) }
     let mut approvals = Approvals::load(paths)?;
-    approvals.revoke(paths, &fresh.manifest.id)?;
-    // Manager is single-instance. Concurrent manual filesystem writers are unsupported.
-    match fs::symlink_metadata(&dest) { Err(e) if e.kind() == io::ErrorKind::NotFound => {}, Err(e) => return Err(e), Ok(_) => return Err(invalid("Destination appeared during installation")) }
+    approvals.revoke(paths, &expected.manifest.id)?;
     fs::rename(&guard.0, dest)?;
     Ok(())
 }
 
+fn backup_path(root: &Path, id: &str) -> PathBuf { root.join(format!(".rollback-{id}")) }
+
+fn known_package(path: &Path, manifest: &Manifest) -> io::Result<()> {
+    let preview = inspect(path)?;
+    if &preview.manifest != manifest { return Err(invalid("Package changed; refresh before continuing")); }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() != "plugin.ron" && entry.file_name() != manifest.executable.as_str() {
+            return Err(invalid("Package contains unexpected files; inspect it manually"));
+        }
+    }
+    Ok(())
+}
+
+pub fn rollback_manifest(paths: &Paths, id: &str) -> Option<Manifest> {
+    if !oml_plugin_sdk::manifest::valid_id(id) { return None; }
+    let preview = inspect(&backup_path(&paths.config.join("plugins"), id)).ok()?;
+    (preview.manifest.id == id).then_some(preview.manifest)
+}
+
+// Only carry existing grants forward if every requested capability was approved.
+// A version requesting more privileges is installed disabled.
+fn preserve_grant(old: &Manifest, new: &Manifest, approvals: &Approvals) -> bool {
+    new.lifecycle != Lifecycle::Background && approvals.capabilities(old)
+        .is_some_and(|granted| new.capabilities.iter().all(|cap| granted.contains(cap)))
+}
+
+fn swap(paths: &Paths, expected: &Manifest, candidate: &Preview) -> io::Result<bool> {
+    if expected.id != candidate.manifest.id || expected.version == candidate.manifest.version {
+        return Err(invalid("Expected a different version of the same plugin"));
+    }
+    let root = paths.config.join("plugins");
+    let dest = root.join(&expected.id);
+    let backup = backup_path(&root, &expected.id);
+    known_package(&dest, expected)?;
+    // Refuse an incompatible settings schema rather than dropping overrides.
+    oml_plugin_config::load_settings(paths, &candidate.manifest)?;
+    let staged = stage(paths, candidate)?;
+    let mut approvals = Approvals::load(paths)?;
+    let keep_enabled = preserve_grant(expected, &candidate.manifest, &approvals);
+    let original_approvals = approvals.clone();
+    let old_backup = staged.0.with_extension("previous");
+    let had_backup = match fs::symlink_metadata(&backup) {
+        Ok(_) => {
+            let old = inspect(&backup)?;
+            if old.manifest.id != expected.id { return Err(invalid("Invalid rollback package")); }
+            known_package(&backup, &old.manifest)?;
+            fs::rename(&backup, &old_backup)?;
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    let restore_backup = || -> io::Result<()> {
+        if had_backup { fs::rename(&old_backup, &backup)?; }
+        Ok(())
+    };
+    if let Err(error) = fs::rename(&dest, &backup) {
+        restore_backup()?;
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&staged.0, &dest) {
+        fs::rename(&backup, &dest)?;
+        restore_backup()?;
+        return Err(error);
+    }
+    let result = if keep_enabled { approvals.enable(paths, &candidate.manifest) } else { approvals.revoke(paths, &expected.id) };
+    if let Err(error) = result {
+        fs::rename(&dest, &staged.0)?;
+        fs::rename(&backup, &dest)?;
+        restore_backup()?;
+        original_approvals.restore(paths)?;
+        return Err(error);
+    }
+    // The prior backup is no longer needed. Never delete uninspected packages.
+    if had_backup && let Err(error) = fs::remove_dir_all(&old_backup) {
+        eprintln!("Could not remove older rollback package {}: {error}", old_backup.display());
+    }
+    Ok(keep_enabled)
+}
+
+pub fn update_for_user(expected: &Manifest, candidate: &Preview) -> Result<String, String> {
+    let paths = Paths::for_user().map_err(|e| e.to_string())?;
+    if !crate::marketplace::newer(&expected.version, &candidate.manifest.version) { return Err("Update must be a newer version".into()); }
+    let enabled = swap(&paths, expected, candidate).map_err(|e| e.to_string())?;
+    Ok(format!("{} updated to {}. Previous package retained. {}", candidate.manifest.name, candidate.manifest.version, if enabled { "Enabled." } else { "Disabled; enable to approve capabilities." }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change { Enable, Disable, Uninstall }
+pub enum Change { Enable, Disable, Uninstall, Rollback }
 
 fn change(paths: &Paths, expected: &Manifest, change: Change) -> io::Result<()> {
     let root = paths.config.join("plugins");
@@ -74,7 +165,18 @@ fn change(paths: &Paths, expected: &Manifest, change: Change) -> io::Result<()> 
             approvals.enable(paths, expected)
         }
         Change::Disable => approvals.revoke(paths, &expected.id),
+        Change::Rollback => {
+            let preview = inspect(&backup_path(&root, &expected.id))?;
+            swap(paths, expected, &preview)?;
+            Ok(())
+        }
         Change::Uninstall => {
+            let backup = backup_path(&root, &expected.id);
+            let has_backup = match fs::symlink_metadata(&backup) {
+                Ok(_) => { let previous = inspect(&backup)?; if previous.manifest.id != expected.id { return Err(invalid("Invalid rollback package")); } known_package(&backup, &previous.manifest)?; true }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
             // Refuse to recursively delete unexpected user files.
             for entry in fs::read_dir(package.directory())? {
                 let entry = entry?;
@@ -90,7 +192,9 @@ fn change(paths: &Paths, expected: &Manifest, change: Change) -> io::Result<()> 
             fs::rename(package.directory(), &removed)?;
             fs::remove_file(removed.join(&expected.executable))?;
             fs::remove_file(removed.join("plugin.ron"))?;
-            fs::remove_dir(removed)
+            fs::remove_dir(removed)?;
+            if has_backup { fs::remove_dir_all(backup)?; }
+            Ok(())
         }
     }
 }
@@ -108,12 +212,61 @@ pub fn change_for_user(manifest: &Manifest, action: Change) -> Result<String, St
         Change::Enable => "Plugin enabled. Available on the next query.",
         Change::Disable => "Plugin disabled. New queries and host actions are blocked; dismiss an existing plugin view to cancel its work.",
         Change::Uninstall => "Plugin removed. Settings retained.",
+        Change::Rollback => "Previous package restored. Settings retained; check activation.",
     }.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_and_rollback_preserve_settings_and_require_new_grants() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = Staging(std::env::temp_dir().join(format!("oml-update-{}-{nonce}", std::process::id())));
+        let source = temp.0.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let paths = Paths { config: temp.0.join("config"), state: temp.0.join("state") };
+        let mut manifest = Manifest::from_reader(include_bytes!("../../../examples/plugin-fixture/plugin.ron").as_slice()).unwrap();
+        fs::write(source.join(&manifest.executable), "version one").unwrap();
+        fs::set_permissions(source.join(&manifest.executable), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(source.join("plugin.ron"), oml_config::encode(&manifest).unwrap()).unwrap();
+        let first = inspect(&source).unwrap();
+        install(&paths, &first).unwrap();
+        change(&paths, &first.manifest, Change::Enable).unwrap();
+        let values = oml_plugin_config::load_settings(&paths, &first.manifest).unwrap();
+        let mut changed = values.clone();
+        changed.insert("precision".into(), oml_plugin_sdk::settings::Value::Integer(12));
+        oml_plugin_config::save_settings(&paths, &first.manifest, &values, &changed).unwrap();
+        manifest.version = "0.2.0".into();
+        fs::write(source.join("plugin.ron"), oml_config::encode(&manifest).unwrap()).unwrap();
+        fs::write(source.join(&manifest.executable), "version two").unwrap();
+        let second = inspect(&source).unwrap();
+        assert!(swap(&paths, &first.manifest, &second).unwrap());
+        let root = paths.config.join("plugins");
+        assert_eq!(Package::load(&root, &manifest.id).unwrap().manifest(), &second.manifest);
+        assert_eq!(rollback_manifest(&paths, &manifest.id).unwrap(), first.manifest);
+        assert_eq!(oml_plugin_config::load_settings(&paths, &second.manifest).unwrap(), changed);
+        // A removed override must not silently disappear during an update.
+        manifest.version = "0.3.0".into();
+        manifest.settings.retain(|field| field.id != "precision");
+        fs::write(source.join("plugin.ron"), oml_config::encode(&manifest).unwrap()).unwrap();
+        assert!(swap(&paths, &second.manifest, &inspect(&source).unwrap()).is_err());
+        assert_eq!(Package::load(&root, &manifest.id).unwrap().manifest(), &second.manifest);
+        // Roll back the actual executable and keep enablement when grants suffice.
+        change(&paths, &second.manifest, Change::Rollback).unwrap();
+        assert_eq!(Package::load(&root, &manifest.id).unwrap().manifest(), &first.manifest);
+        assert!(Approvals::load(&paths).unwrap().capabilities(&first.manifest).is_some());
+        manifest = first.manifest.clone();
+        manifest.version = "0.4.0".into();
+        manifest.capabilities.push(oml_plugin_sdk::manifest::Capability::OpenUrl);
+        fs::write(source.join("plugin.ron"), oml_config::encode(&manifest).unwrap()).unwrap();
+        let third = inspect(&source).unwrap();
+        assert!(!swap(&paths, &first.manifest, &third).unwrap());
+        assert!(Approvals::load(&paths).unwrap().capabilities(&manifest).is_none());
+        change(&paths, &third.manifest, Change::Uninstall).unwrap();
+        assert!(rollback_manifest(&paths, &manifest.id).is_none());
+    }
+
     #[test]
     fn local_install_is_disabled_and_never_overwrites() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();

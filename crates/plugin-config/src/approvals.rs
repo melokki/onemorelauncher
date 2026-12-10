@@ -13,7 +13,7 @@ struct Grant {
     capabilities: Vec<Capability>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approvals {
     version: u32,
@@ -62,6 +62,9 @@ impl Approvals {
         self.plugins.push(Grant { id: manifest.id.clone(), version: manifest.version.clone(), capabilities: manifest.capabilities.clone() });
         self.save(paths)
     }
+
+    /// Restore the exact previous grants after a failed package replacement.
+    pub fn restore(&self, paths: &Paths) -> io::Result<()> { self.save(paths) }
 
     fn save(&self, paths: &Paths) -> io::Result<()> {
         let content = encode(self)?;

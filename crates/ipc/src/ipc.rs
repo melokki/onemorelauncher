@@ -157,6 +157,26 @@ impl Endpoint {
         Ok(Instance::Primary(Primary { _lock: lock, listener, socket }))
     }
 
+    /// Idempotent shutdown request; absence is success. No process-name matching.
+    pub fn quit_if_running(&self) -> io::Result<()> {
+        if matches!(self.acquire(false)?, Instance::Absent) { return Ok(()); }
+        match self.send(Command::Quit) {
+            Ok(()) => Ok(()),
+            Err(_) if matches!(self.acquire(false)?, Instance::Absent) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Wait for the process to release its instance lock (not just accept IPC).
+    pub fn wait_stopped(&self, timeout: Duration) -> io::Result<()> {
+        let started = Instant::now();
+        loop {
+            if matches!(self.acquire(false)?, Instance::Absent) { return Ok(()); }
+            if started.elapsed() >= timeout { return Err(io::Error::other("Shutdown is still in progress")); }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Retry connection only during startup. Never resend a command after any
     /// bytes have been written: toggle must not be executed twice.
     pub fn send(&self, command: Command) -> io::Result<()> {
@@ -382,6 +402,24 @@ mod tests {
         });
         endpoint.send(Command::Toggle).unwrap();
         assert_eq!(worker.join().unwrap(), vec![Command::Toggle]);
+    }
+
+    #[test]
+    fn quit_is_idempotent_and_waits_for_instance_release() {
+        let temp = Temp::new();
+        let endpoint = Endpoint::new(temp.0.clone()).unwrap();
+        endpoint.quit_if_running().unwrap();
+        let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
+        let listener = primary.listener().unwrap();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle(stream, &mut |command| { assert_eq!(command, Command::Quit); Reply::Accepted }).unwrap();
+            drop(primary);
+        });
+        endpoint.quit_if_running().unwrap();
+        endpoint.wait_stopped(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        endpoint.quit_if_running().unwrap();
     }
 
     #[test]

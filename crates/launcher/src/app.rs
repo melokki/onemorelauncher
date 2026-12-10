@@ -779,8 +779,11 @@ impl App {
     fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
         let workers = self.plugins.stop();
-        if workers.is_empty() { return iced::exit(); }
         background("oml-plugin-stop", move || {
+            // Tray Quit uses the same path. Do not block the Iced event loop.
+            if let Err(error) = oml_platform::ipc::Endpoint::for_manager().and_then(|endpoint| endpoint.quit_if_running().and_then(|()| endpoint.wait_stopped(Duration::from_secs(30)))) {
+                eprintln!("Manager shutdown: {error}");
+            }
             for worker in workers { let _ = worker.join(); }
             Ok(())
         }, |_| Message::PluginsStopped)

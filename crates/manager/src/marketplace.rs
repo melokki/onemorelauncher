@@ -37,7 +37,7 @@ struct Spec {
     cargo_package: String,
     manifest: String,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub manifest: Manifest,
     pub package: String,
@@ -50,10 +50,54 @@ impl Drop for Checkout {
 }
 #[derive(Debug, Clone)]
 pub struct Catalogue {
-    checkout: Arc<Checkout>,
+    checkout: Option<Arc<Checkout>>,
+    pub fetched_at: u64,
     pub revision: String,
     pub core_revision: String,
     pub offers: Vec<Offer>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedCatalogue {
+    revision: String,
+    core_revision: String,
+    fetched_at: u64,
+    offers: Vec<Offer>,
+}
+
+fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+
+pub fn newer(current: &str, offered: &str) -> bool {
+    match (semver::Version::parse(current), semver::Version::parse(offered)) {
+        (Ok(current), Ok(offered)) => offered.cmp_precedence(&current).is_gt(),
+        _ => false,
+    }
+}
+
+impl Catalogue {
+    pub fn fresh(&self) -> bool { now().checked_sub(self.fetched_at).is_some_and(|age| age < 3600) }
+}
+
+pub fn cached() -> io::Result<Catalogue> {
+    let raw = oml_config::read_private(&cache_root()?.join("catalogue.ron"))?;
+    decode_cached(&raw)
+}
+
+fn decode_cached(raw: &str) -> io::Result<Catalogue> {
+    let cache: CachedCatalogue = oml_config::decode(raw)?;
+    if !valid_revision(&cache.revision) || !valid_revision(&cache.core_revision) || cache.offers.len() > 128 {
+        return Err(invalid("Invalid cached catalogue"));
+    }
+    let mut ids = HashSet::new();
+    for offer in &cache.offers {
+        offer.manifest.validate().map_err(io::Error::other)?;
+        if !ids.insert(&offer.manifest.id) || !valid_id(&offer.package) || offer.package.contains('.')
+            || !offer.manifest_path.to_str().is_some_and(safe_relative) {
+            return Err(invalid("Invalid cached offer"));
+        }
+    }
+    Ok(Catalogue { checkout: None, revision: cache.revision, core_revision: cache.core_revision, fetched_at: cache.fetched_at, offers: cache.offers })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -220,15 +264,30 @@ pub fn discover(cancel: &Cancel, mut progress: impl FnMut(String)) -> io::Result
     let revision = revision_at(&source, &checkout_dir.0, cancel, &mut progress)?;
     checkout(&source, &revision, &checkout_dir.0, cancel, &mut progress)?;
     let (core_revision, offers) = read_registry(&source)?;
-    Ok(Catalogue { checkout: checkout_dir, revision, core_revision, offers })
+    let fetched_at = now();
+    let cache = CachedCatalogue { revision: revision.clone(), core_revision: core_revision.clone(), fetched_at, offers: offers.clone() };
+    if let Err(error) = oml_config::encode(&cache).and_then(|raw| oml_config::write_atomic(&root.join("catalogue.ron"), &raw)) {
+        eprintln!("Marketplace catalogue could not be cached: {error}");
+    }
+    Ok(Catalogue { checkout: Some(checkout_dir), revision, core_revision, fetched_at, offers })
 }
 
-pub fn build_install(catalogue: &Catalogue, id: &str, cancel: &Cancel, mut progress: impl FnMut(String)) -> io::Result<String> {
+pub fn build_install(catalogue: &Catalogue, id: &str, expected: Option<&Manifest>, enable: bool, cancel: &Cancel, mut progress: impl FnMut(String)) -> io::Result<String> {
+    let fetched;
+    let catalogue = if catalogue.checkout.is_none() {
+        fetched = discover(cancel, &mut progress)?;
+        if fetched.revision != catalogue.revision || fetched.core_revision != catalogue.core_revision || fetched.offers != catalogue.offers {
+            return Err(invalid("Catalogue changed; refresh and review again before building"));
+        }
+        &fetched
+    } else { catalogue };
     let offer = catalogue.offers.iter().find(|offer| offer.manifest.id == id).ok_or_else(|| invalid("Unknown catalogue entry"))?;
     let paths = Paths::for_user()?;
-    if paths.config.join("plugins").join(id).exists() { return Err(invalid("Plugin already installed; updates are not supported yet")); }
+    if let Some(old) = expected {
+        if old.id != id || !newer(&old.version, &offer.manifest.version) { return Err(invalid("Update is not a newer version")); }
+    } else if paths.config.join("plugins").join(id).exists() { return Err(invalid("Plugin already installed; refresh Installed")); }
     let mut cargo = tool("cargo")?;
-    let work = &catalogue.checkout.0;
+    let work = &catalogue.checkout.as_ref().ok_or_else(|| invalid("Missing source checkout"))?.0;
     let source = work.join("one-more-launcher-plugins");
     let core = work.join("one-more-launcher");
     // A previous failed build may have left a partial SDK checkout. Re-fetch on retry.
@@ -275,8 +334,18 @@ pub fn build_install(catalogue: &Catalogue, id: &str, cancel: &Cancel, mut progr
     let preview = local_plugins::inspect(&staging)?;
     if preview.manifest != offer.manifest { return Err(invalid("Built manifest does not match reviewed offer")); }
     cancelled(cancel)?;
-    progress("Installing disabled package…".into());
-    let notice = local_plugins::install_for_user(&preview).map_err(io::Error::other)?;
+    progress("Installing validated package…".into());
+    let notice = if let Some(old) = expected {
+        local_plugins::update_for_user(old, &preview).map_err(io::Error::other)?
+    } else {
+        let notice = local_plugins::install_for_user(&preview).map_err(io::Error::other)?;
+        if enable {
+            match local_plugins::change_for_user(&preview.manifest, local_plugins::Change::Enable) {
+                Ok(_) => format!("{} installed and enabled.", manifest.name),
+                Err(error) => format!("{notice} Automatic enable failed: {error}"),
+            }
+        } else { notice }
+    };
     let elapsed = start.elapsed();
     let provenance = SourceRecord { repository: PLUGINS.into(), revision: catalogue.revision.clone(), core_revision: catalogue.core_revision.clone(), version: manifest.version, build_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64, binary_bytes: preview.bytes };
     let recorded = oml_config::encode(&provenance).and_then(|content| oml_config::write_atomic(&paths.state.join("plugin-sources").join(format!("{id}.ron")), &content));
@@ -360,7 +429,14 @@ mod tests {
         let path = temp.0.join("registry/sources.json");
         let mut registry = serde_json::json!({"schema_version": 1, "kind": "source-catalogue", "core_revision": "a".repeat(64), "plugins": [{"id": "org.example.test", "version": "0.1.0", "protocol": 1, "cargo_package": "peer", "manifest": "plugins/test/plugin.ron"}]});
         fs::write(&path, registry.to_string()).unwrap();
-        assert_eq!(read_registry(&temp.0).unwrap().1[0].manifest.id, "org.example.test");
+        let (core_revision, offers) = read_registry(&temp.0).unwrap();
+        assert_eq!(offers[0].manifest.id, "org.example.test");
+        let cache = CachedCatalogue { revision: "a".repeat(64), core_revision, fetched_at: now(), offers };
+        let decoded = decode_cached(&oml_config::encode(&cache).unwrap()).unwrap();
+        assert!(decoded.checkout.is_none());
+        assert!(decoded.fresh());
+        assert_eq!(decoded.offers, cache.offers);
+        assert!(decode_cached("broken").is_err());
         registry["plugins"][0]["version"] = serde_json::json!("0.2.0");
         fs::write(&path, registry.to_string()).unwrap();
         assert!(read_registry(&temp.0).is_err());
@@ -368,6 +444,13 @@ mod tests {
         registry["plugins"][0]["manifest"] = serde_json::json!("plugins/../plugin.ron");
         fs::write(&path, registry.to_string()).unwrap();
         assert!(read_registry(&temp.0).is_err());
+    }
+    #[test]
+    fn versions_are_compared_semantically() {
+        assert!(newer("0.1.9", "0.1.10"));
+        assert!(!newer("0.1.0", "0.1.0"));
+        assert!(!newer("0.2.0", "0.1.9"));
+        assert!(newer("1.0.0-rc.1", "1.0.0"));
     }
     #[test]
     fn cancellation_is_checked_before_running_commands() {

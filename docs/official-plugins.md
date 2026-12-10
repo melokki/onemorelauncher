@@ -24,7 +24,7 @@ Official source repository: https://github.com/melokki/onemorelauncher-plugins
 
 From the plugins checkout, run `just stage-calculator` (requires the Rust
 build toolchain and compatible sibling SDK checkout). In Manager, open
-Extensions → Installation, paste the absolute path to
+Extensions → Install local…, paste the absolute path to
 `target/packages/org.onemorelauncher.calculator` within that checkout, inspect
 and choose Install disabled. In Installed, select Calculator and explicitly
 approve Enable. Query `@org.onemorelauncher.calculator 128*32`.
@@ -41,40 +41,55 @@ containing unexpected files. Failed cleanup can leave a hidden removal directory
 for manual inspection. Package signatures are a separate future batch.
 
 
-## Official source Marketplace (Batch 18)
+## Official source Marketplace (Batch 20)
 
-1. Open Manager → Extensions → Discover → Refresh official catalogue.
-2. Select Calculator → Review & install. Review the commit, manifest and build command.
-3. Choose Build & install disabled. The Manager fetches the exact core revision
-   from the registry, then invokes `cargo build --release --locked -p <package>
-   --bin <binary> --target-dir <managed cache>` without a shell. Cargo must be
-   available with its native build toolchain. Git must support the repository's
-   object format (full SHA-1 or SHA-256 IDs).
-4. From Installed, explicitly enable Calculator and grant the declared capability.
-5. Query `128*32` or `calc 128*32` with Calculator 0.1.1 and Batch 19.
-   If 0.1.0 is installed, disable and uninstall it first (settings are retained),
-   refresh Discover, then install and enable 0.1.1. Automatic replacement is deferred.
+1. Open Manager → Extensions. All / Installed / Updates are filters over one list.
+   The catalogue loads from disk immediately when present and automatically refreshes
+   when first entering Extensions if absent or older than one hour. Reentering
+   Extensions or pressing Refresh checks again as appropriate. No daemon networking
+   or periodic timer is used. On failure, the last catalogue remains visible.
+2. Select Install, review source trust and requested capabilities, and choose
+   Build & enable or Install disabled. Source compilation can execute arbitrary
+   code with your account permissions. Git and a native Rust toolchain are required.
+3. Query `128*32` or `calc 128*32` with Calculator 0.1.1. If Calculator 0.1.0 is
+   installed, use Update; no uninstall is required. Settings opens a dedicated page.
 
-The registry at `registry/sources.json` has schema version 1, kind
-`source-catalogue`, one pinned `core_revision` and a list of plugins containing
-ID, version, protocol, Cargo package and relative manifest path. Both source
-repositories are fixed to the official GitHub URLs in this batch. The plugins
-checkout is detached at the reviewed commit; manifest identity is verified
-before installation. The existing installer refuses replacement. The build
-runs outside the GUI thread with a bounded log tail, cancellation and timeouts;
-closing Manager requests cancellation and waits for worker completion. A native
-build can execute arbitrary code with user permissions. Process-group cleanup
-is best effort, not a sandbox; programs can escape the group. No network activity
-occurs until explicitly refreshing or installing.
+The registry at `registry/sources.json` specifies the official source catalogue,
+plugin manifests and pinned core revision. Build invokes `cargo build --release
+--locked -p <package> --bin <binary> --target-dir <cache>` without a shell.
+Cached metadata is not an executable checkout: before building from it the Manager
+fetches the repository again and refuses if the reviewed revisions or offers changed.
 
-Cache: `~/Library/Caches/one-more-launcher/marketplace` on macOS, or
-`$XDG_CACHE_HOME/one-more-launcher/marketplace` (default `~/.cache`) on Linux.
-Temporary source checkouts are removed on normal Manager exit or refresh.
-The shared `builds` target directory persists and can be cleared from Discover.
-Cargo's global registry cache is not deleted. A force-killed Manager can leave
-an abandoned checkout. Provenance is stored separately in `plugin-sources/`
-under the application state directory after successful installation; it is
-informational RON, not a signature, and may remain after uninstall. Developer
-resource sampling includes apparent build-cache file bytes, installed executable
-sizes and the last recorded source build duration. Source update,
-rollback, custom Git repositories and precompiled distribution are deferred.
+Updates compare semantic versions, not repository commits. Builds finish before
+replacing the local package. A single previous package is retained in the hidden
+`.rollback-<plugin-id>` directory beside the installed package. The version-specific
+grant is carried forward only when it covers all new requested capabilities;
+otherwise the new version is disabled. Settings overrides must validate against
+the destination schema before replacement. Rollback swaps the previous and current
+packages and validates settings and grants again. Uninstall removes both packages
+but preserves settings. Update all processes reviewed offers sequentially, stops on
+first failure or cancellation, and retains successfully completed updates.
+
+Replacement uses staged copies, filesystem renames and an atomic approvals write.
+It restores previous state on ordinary errors where filesystem operations succeed,
+but is not a crash-atomic multi-file transaction. A forced termination during
+replacement can require manual recovery from hidden staging/rollback directories;
+never delete those directories without inspecting them. Concurrent external writes
+are unsupported. Plugins run with user permissions; grants are not a sandbox.
+
+The compilation cache is under `~/Library/Caches/one-more-launcher/marketplace`
+on macOS or `$XDG_CACHE_HOME/one-more-launcher/marketplace` (default `~/.cache`)
+on Linux. System → Storage & caches clears only the managed build target directory.
+The catalogue metadata survives normal Manager closure; source checkouts are
+removed on normal closure or refresh. Developer builds show source and SDK revisions
+under System → Developer. Source provenance records the last successful source build,
+not a cryptographic signature or necessarily the currently installed rollback version.
+
+CLI `one-more-launcher quit` stops both Manager and launcher, including when only
+Manager is running. It waits for the instance locks to release, with bounded timeouts.
+Tray Quit also requests Manager shutdown. Manager cancels active Marketplace work
+and waits for completion; process-group termination remains best effort. Closing the
+Manager window alone leaves the launcher running. Escape only dismisses the launcher.
+
+Binary distribution, custom Git repositories and same-version source rebuilds are
+not included in this batch. The local package action remains available from Extensions.

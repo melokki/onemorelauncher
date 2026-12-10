@@ -12,7 +12,7 @@ use oml_platform::{Command, ipc::{Endpoint, Instance}};
 use std::path::PathBuf;
 use theme::LauncherTheme;
 
-const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history|reload-config|settings|marketplace] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  open --plugin ID [--mode MODE] [--query TEXT] [--cwd PATH] [--arg KEY=VALUE]\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n  reload-config  Validate and apply saved live preferences\n  settings / marketplace  Open the companion Manager when installed\n  migrate-theme PATH  Convert a legacy TOML theme to a new RON file\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default from config.ron (ctrl+shift+space)\n  --no-hotkey        Disable native macOS shortcut\n";
+const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history|reload-config|settings|marketplace] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  open --plugin ID [--mode MODE] [--query TEXT] [--cwd PATH] [--arg KEY=VALUE]\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the launcher and Manager\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n  reload-config  Validate and apply saved live preferences\n  settings / marketplace  Open the companion Manager when installed\n  migrate-theme PATH  Convert a legacy TOML theme to a new RON file\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default from config.ron (ctrl+shift+space)\n  --no-hotkey        Disable native macOS shortcut\n";
 
 #[derive(Debug)]
 struct Options {
@@ -108,6 +108,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let endpoint = Endpoint::for_user()?;
+    if options.command == Command::Quit {
+        let manager = Endpoint::for_manager()?;
+        // Request both even if one of them rejects the command.
+        // Stop Manager first so an in-flight startup cannot restart the daemon.
+        let manager_result = manager.quit_if_running().and_then(|()| manager.wait_stopped(std::time::Duration::from_secs(30)));
+        let launcher_result = endpoint.quit_if_running().and_then(|()| endpoint.wait_stopped(std::time::Duration::from_secs(30)));
+        manager_result?;
+        launcher_result?;
+        return Ok(());
+    }
     match endpoint.acquire(options.command.can_start())? {
         Instance::Existing => {
             if options.startup_options {
