@@ -29,12 +29,14 @@ pub(super) fn discover() -> Catalogue {
 
 fn scan(root: &Path, dir: &Path, depth: usize, desktops: &str, locales: &[String], seen: &mut HashSet<String>, catalogue: &mut Catalogue) {
     if depth == 0 { return; }
-    for path in children(dir, &mut catalogue.warnings) {
-        if path.is_dir() && !path.is_symlink() {
+    for child in children(dir, &mut catalogue.warnings) {
+        let path = child.path;
+        if child.kind.is_dir() {
             scan(root, &path, depth - 1, desktops, locales, seen, catalogue);
             continue;
         }
-        if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") || !path.is_file() { continue; }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("desktop")
+            || !(child.kind.is_file() || (child.kind.is_symlink() && path.is_file())) { continue; }
         let Ok(relative) = path.strip_prefix(root) else { continue };
         let id = relative.to_string_lossy().replace('/', "-");
         // A higher-priority hidden or NoDisplay entry masks the lower-priority one too.

@@ -69,7 +69,7 @@ pub enum Message {
     ChooseAction(u64, usize),
     UrlOpened(u64, Result<(), String>),
     ActivateRow(PathBuf),
-    ApplicationsLoaded(Result<Catalogue, String>),
+    ApplicationsLoaded(Result<(Catalogue, Duration, Instant), String>),
     LaunchFinished(window::Id, PathBuf, Result<(), String>),
 }
 
@@ -384,7 +384,12 @@ impl App {
         }
         self.scanning = true;
         self.scan_started = Some(Instant::now());
-        background("oml-discovery", || Ok(applications::discover()), Message::ApplicationsLoaded)
+        background("oml-discovery", || {
+            let started = Instant::now();
+            let catalogue = applications::discover();
+            let finished = Instant::now();
+            Ok((catalogue, finished.duration_since(started), finished))
+        }, Message::ApplicationsLoaded)
     }
 
     fn toggle_actions(&mut self) -> Task<Message> {
@@ -580,21 +585,34 @@ impl App {
                 self.scanning = false;
                 let started = self.scan_started.take();
                 match result {
-                    Ok(catalogue) => {
+                    Ok((catalogue, worker, finished)) => {
+                        let delivered = Instant::now();
+                        let delivery = delivered.saturating_duration_since(finished);
                         self.last_scan = Some(Instant::now());
                         let count = catalogue.applications.len();
                         if catalogue.warnings > 0 {
                             eprintln!("Application discovery: {} unreadable entries or directories", catalogue.warnings);
                         }
                         if self.metrics && let Some(started) = started {
-                            println!("[metrics] application discovery: {:.2} ms · {count} apps", started.elapsed().as_secs_f64() * 1000.0);
+                            println!("[metrics] application discovery: {:.2} ms total · {:.2} ms worker · {:.2} ms delivery · {count} apps",
+                                delivered.saturating_duration_since(started).as_secs_f64() * 1000.0,
+                                worker.as_secs_f64() * 1000.0, delivery.as_secs_f64() * 1000.0);
                         }
                         #[cfg(feature = "dev-tools")]
                         oml_platform::ipc::record_developer_metrics(|snapshot| {
                             snapshot.applications = count;
-                            snapshot.discovery_ms = started.map(|value| value.elapsed().as_secs_f64() * 1000.0);
+                            snapshot.discovery_ms = started.map(|value| delivered.saturating_duration_since(value).as_secs_f64() * 1000.0);
+                            snapshot.discovery_worker_ms = Some(worker.as_secs_f64() * 1000.0);
+                            snapshot.discovery_delivery_ms = Some(delivery.as_secs_f64() * 1000.0);
                         });
+                        let index_started = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                         self.search.replace_catalogue(catalogue.applications);
+                        if let Some(started) = index_started {
+                            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                            if self.metrics { println!("[metrics] catalogue indexing: {elapsed:.2} ms"); }
+                            #[cfg(feature = "dev-tools")]
+                            oml_platform::ipc::record_developer_metrics(|snapshot| snapshot.catalogue_index_ms = Some(elapsed));
+                        }
                     }
                     Err(error) => {
                         eprintln!("Application discovery failed: {error}");
@@ -627,12 +645,19 @@ impl App {
                 }
             }
             Message::InitializeDesktop => {
+                let started = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                 #[cfg(target_os = "macos")]
                 if let Err(error) = tray::accessory_mode() {
                     eprintln!("Could not hide Dock icon: {error}");
                 }
                 if let Err(error) = self.sync_tray(self.preferences.general.show_tray_icon) {
                     eprintln!("Tray unavailable: {error}. Keyboard and CLI activation remain available.");
+                }
+                if let Some(started) = started {
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    if self.metrics { println!("[metrics] desktop initialization: {elapsed:.2} ms"); }
+                    #[cfg(feature = "dev-tools")]
+                    oml_platform::ipc::record_developer_metrics(|snapshot| snapshot.desktop_init_ms = Some(elapsed));
                 }
                 Task::none()
             }

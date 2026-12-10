@@ -326,8 +326,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 description("256 applications, 128 usage entries, 900 samples. Measures filtering, not first paint.", p),
                 components::group([row![controls::control("Run benchmark",Message::RunBenchmark,!state.busy,Variant::Primary,controls::STANDARD,p), controls::control("Copy benchmark",Message::DeveloperCopy(true),!state.benchmark.is_empty(),Variant::Outline,controls::STANDARD,p)].spacing(8).into(),
                     report(&state.benchmark,"No benchmark run yet.",p)],p),
-                description(if state.busy { "Measurement in progress…" } else { "Sample with the launcher hidden, then after opening and closing it. The Manager itself is included separately." }, p)];
-            if state.busy { rows = rows.push(operation::indicator(Stage::Preparing,true,p)); }
+                description(if state.busy { "Measurement in progress… Keep both windows undisturbed." } else { "Sample with the launcher hidden. CPU is measured over a quiet interval before memory diagnostics. The Manager itself is included separately." }, p)];
             if let Some(catalogue) = &app.marketplace {
                 rows = rows.push(section("Marketplace source", p)).push(components::group([column![text("Source revision").size(m::BODY),text(catalogue.revision.as_str()).size(m::CAPTION).color(p.muted)].spacing(4).into(),column![text("SDK revision").size(m::BODY),text(catalogue.core_revision.as_str()).size(m::CAPTION).color(p.muted)].spacing(4).into()],p));
             }

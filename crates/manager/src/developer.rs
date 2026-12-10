@@ -1,7 +1,7 @@
 //! Compiled only with the explicit dev-tools feature. No sampling loop.
 use crate::app::Message;
 use iced::{Task, futures::channel::oneshot};
-use std::{path::Path, process::{Command, Stdio}};
+use std::{collections::BTreeMap, path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
 
 #[derive(Default)]
 pub struct State {
@@ -52,11 +52,19 @@ fn resources() -> Result<String, String> {
     let manager = std::env::current_exe().map_err(|error| error.to_string())?;
     let launcher = oml_ipc::desktop::current_companion(oml_ipc::desktop::LAUNCHER).map_err(|error| error.to_string())?;
     let mut report = format!("Launcher executable: {}\nManager executable: {}\n\n", size(&launcher), size(&manager));
-    match oml_ipc::ipc::Endpoint::for_user().and_then(|endpoint| endpoint.developer_snapshot()) {
+    let snapshot = oml_ipc::ipc::Endpoint::for_user().and_then(|endpoint| endpoint.developer_snapshot());
+    let manager_pid = std::process::id();
+    let mut pids = vec![manager_pid];
+    if let Ok(snapshot) = &snapshot { pids.push(snapshot.pid); }
+    // Let the button/state redraw settle, then measure both processes together,
+    // before vmmap and marketplace inspection can perturb the measurement.
+    std::thread::sleep(Duration::from_millis(250));
+    let cpu = cpu_interval(&pids, Duration::from_secs(3));
+    match snapshot {
         Ok(snapshot) => {
-            report.push_str(&format!("Launcher (PID {})\n{}\n\n", snapshot.pid, sample(snapshot.pid)));
+            report.push_str(&format!("Launcher (PID {})\n{}\n\n", snapshot.pid, sample(snapshot.pid, &cpu)));
             let ms = |value: Option<f64>| value.map_or_else(|| "Not measured yet".into(), |value| format!("{value:.3} ms"));
-            report.push_str(&format!("Live launcher timings (since startup)\nDiscovery: {} · {} applications\nFirst window-open task: {}\nLatest window-open task: {} · {} opens\nFirst focus acquisition: {}\nLatest focus acquisition: {} · {} focuses\nLatest application filter: {}\nIcon cache: {} entries · last load {}\nWindow-open tasks are not first-paint measurements; focus acquisition is a closer proxy for the window becoming interactive.\n\n", ms(snapshot.discovery_ms), snapshot.applications, ms(snapshot.first_open_ms), ms(snapshot.last_open_ms), snapshot.window_opens, ms(snapshot.first_focus_ms), ms(snapshot.last_focus_ms), snapshot.window_focuses, ms(snapshot.last_filter_ms), snapshot.icon_cache_entries, ms(snapshot.last_icon_ms)));
+            report.push_str(&format!("Live launcher timings (since startup)\nDiscovery (request to UI delivery): {} · {} applications\nDiscovery worker: {} · delivery: {}\nCatalogue indexing: {}\nDesktop initialization: {}\nFirst window-open task: {}\nLatest window-open task: {} · {} opens\nFirst focus acquisition: {}\nLatest focus acquisition: {} · {} focuses\nLatest application filter: {}\nIcon cache: {} entries · last load {}\nWindow-open tasks are not first-paint measurements; focus acquisition is a closer proxy for the window becoming interactive.\n\n", ms(snapshot.discovery_ms), snapshot.applications, ms(snapshot.discovery_worker_ms), ms(snapshot.discovery_delivery_ms), ms(snapshot.catalogue_index_ms), ms(snapshot.desktop_init_ms), ms(snapshot.first_open_ms), ms(snapshot.last_open_ms), snapshot.window_opens, ms(snapshot.first_focus_ms), ms(snapshot.last_focus_ms), snapshot.window_focuses, ms(snapshot.last_filter_ms), snapshot.icon_cache_entries, ms(snapshot.last_icon_ms)));
             report.push_str(&format!("Plugin performance (since startup)\nActivation index: {}\nAccepted replies: {} · Failed replies: {}\n", ms(snapshot.activation_index_ms), snapshot.plugin_queries, snapshot.plugin_failures));
             for (label, timing) in [("First successful reply", snapshot.first_plugin_query), ("Latest successful reply", snapshot.last_plugin_query)] {
                 if let Some(timing) = timing {
@@ -67,14 +75,13 @@ fn resources() -> Result<String, String> {
         }
         Err(error) => report.push_str(&format!("Launcher PID unavailable: {error}\n\n")),
     }
-    let pid = std::process::id();
-    report.push_str(&format!("Manager (PID {pid})\n{}", sample(pid)));
+    report.push_str(&format!("Manager (PID {manager_pid})\n{}", sample(manager_pid, &cpu)));
     report.push_str("\n\n");
     report.push_str(&crate::marketplace::developer_report());
     Ok(report)
 }
 
-fn sample(pid: u32) -> String {
+fn sample(pid: u32, cpu: &Result<CpuInterval, String>) -> String {
     let mut rows = Vec::new();
     match output(Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "rss="])) {
         Ok(value) => {
@@ -84,10 +91,15 @@ fn sample(pid: u32) -> String {
         }
         Err(error) => rows.push(format!("RSS unavailable: {error}")),
     }
-    match cpu_interval(pid, std::time::Duration::from_millis(1000)) {
-        Ok(cpu) => rows.push(format!("CPU (1s interval, approximate): {:.1}%", cpu)),
+    match cpu {
+        Ok(interval) => match interval.percent.get(&pid) {
+            Some(percent) => rows.push(format!("CPU ({:.2}s shared interval, approximate): {percent:.1}%", interval.elapsed.as_secs_f64())),
+            None => rows.push("CPU interval unavailable: missing or decreasing process CPU time".into()),
+        },
         Err(error) => rows.push(format!("CPU interval unavailable: {error}")),
     }
+    #[cfg(target_os = "linux")]
+    rows.push("CPU precision is limited by ps cumulative time resolution on Linux.".into());
     #[cfg(target_os = "macos")]
     match output(Command::new("/usr/bin/vmmap").args(["-summary", &pid.to_string()])) {
         Ok(value) => {
@@ -107,19 +119,44 @@ fn sample(pid: u32) -> String {
     if rows.is_empty() { "No resource measurements available".into() } else { rows.join("\n") }
 }
 
-fn cpu_interval(pid: u32, wait: std::time::Duration) -> Result<f64, String> {
-    let start = process_cpu_seconds(pid)?;
-    std::thread::sleep(wait);
-    let end = process_cpu_seconds(pid)?;
-    let elapsed = wait.as_secs_f64();
-    let delta = (end - start).max(0.0);
-    Ok((delta / elapsed) * 100.0)
+struct CpuInterval {
+    elapsed: Duration,
+    percent: BTreeMap<u32, f64>,
 }
 
-fn process_cpu_seconds(pid: u32) -> Result<f64, String> {
-    let output = output(Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "time="]))?;
-    let raw = output.lines().next().unwrap_or_default().trim();
-    parse_ps_time(raw).ok_or_else(|| format!("Unrecognized ps time format: {raw}"))
+fn cpu_interval(pids: &[u32], wait: Duration) -> Result<CpuInterval, String> {
+    let start = process_cpu_seconds(pids)?;
+    std::thread::sleep(wait);
+    let end = process_cpu_seconds(pids)?;
+    let elapsed = end.0.saturating_duration_since(start.0);
+    Ok(CpuInterval { elapsed, percent: cpu_percent(&start.1, &end.1, elapsed) })
+}
+
+fn cpu_percent(start: &BTreeMap<u32, f64>, end: &BTreeMap<u32, f64>, elapsed: Duration) -> BTreeMap<u32, f64> {
+    if elapsed.is_zero() { return BTreeMap::new(); }
+    start.iter().filter_map(|(&pid, &before)| {
+        let delta = *end.get(&pid)? - before;
+        (delta.is_finite() && delta >= 0.0).then_some((pid, delta / elapsed.as_secs_f64() * 100.0))
+    }).collect()
+}
+
+fn process_cpu_seconds(pids: &[u32]) -> Result<(Instant, BTreeMap<u32, f64>), String> {
+    let ids = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let before = Instant::now();
+    let value = output(Command::new("/bin/ps").env("LC_ALL", "C").args(["-p", &ids, "-o", "pid=", "-o", "time="]))?;
+    let midpoint = before + before.elapsed() / 2;
+    let times = parse_cpu_rows(&value);
+    if times.is_empty() { return Err("No process CPU times returned by ps".into()); }
+    Ok((midpoint, times))
+}
+
+fn parse_cpu_rows(value: &str) -> BTreeMap<u32, f64> {
+    value.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next()?.parse().ok()?;
+        let time = parse_ps_time(fields.next()?)?;
+        Some((pid, time))
+    }).collect()
 }
 
 fn parse_ps_time(value: &str) -> Option<f64> {
@@ -133,7 +170,8 @@ fn parse_ps_time(value: &str) -> Option<f64> {
         (0, value)
     };
     let mut parts = rest.split(':').collect::<Vec<_>>();
-    if parts.len() == 2 {
+    let minutes_only = parts.len() == 2;
+    if minutes_only {
         parts.insert(0, "0");
     }
     if parts.len() != 3 {
@@ -142,6 +180,7 @@ fn parse_ps_time(value: &str) -> Option<f64> {
     let hours = parts[0].parse::<u64>().ok()?;
     let minutes = parts[1].parse::<u64>().ok()?;
     let seconds = parts[2].parse::<f64>().ok()?;
+    if !seconds.is_finite() || !(0.0..60.0).contains(&seconds) || (!minutes_only && minutes >= 60) { return None; }
     Some(days as f64 * 86_400.0 + hours as f64 * 3_600.0 + minutes as f64 * 60.0 + seconds)
 }
 
@@ -162,9 +201,20 @@ mod tests {
     #[test]
     fn ps_time_parser_supports_common_formats() {
         assert_eq!(parse_ps_time("00:01.50"), Some(1.5));
+        assert_eq!(parse_ps_time("75:01.50"), Some(4501.5));
         assert_eq!(parse_ps_time("01:02:03"), Some(3723.0));
         assert_eq!(parse_ps_time("2-03:04:05"), Some(183_845.0));
         assert_eq!(parse_ps_time(""), None);
         assert_eq!(parse_ps_time("oops"), None);
+    }
+
+    #[test]
+    fn shared_cpu_interval_uses_actual_duration_and_ignores_missing_or_reset_counters() {
+        let start = parse_cpu_rows("12 00:01.00\n34 00:02.00\n56 00:03.00\n78 00:04.00\n");
+        let end = parse_cpu_rows("12 00:01.75\n34 00:05.00\n56 00:01.00\ninvalid row\n");
+        let values = cpu_percent(&start, &end, Duration::from_secs(3));
+        assert_eq!(values, BTreeMap::from([(12, 25.0), (34, 100.0)]));
+        assert!(cpu_percent(&start, &end, Duration::ZERO).is_empty());
+        assert_eq!(parse_ps_time("00:NaN"), None);
     }
 }

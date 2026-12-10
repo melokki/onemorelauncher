@@ -90,3 +90,30 @@ This change uses native clipping, not per-pixel alpha in softbuffer. The
 renderer, window lifetime and Manager layout are unchanged. Do not mark the
 issue resolved before a native visual check. Linux is not addressed by this
 macOS-specific bridge.
+
+## Batch 26: discovery and resource sampling
+
+The directory walker uses directory-entry file types, avoiding redundant path
+metadata requests for regular files and directories. Discovery roots, order,
+recursion limits, bundle/desktop-file eligibility and link handling are retained.
+The report separates request-to-UI delivery, actual discovery worker duration,
+worker completion-to-UI delivery, catalogue indexing and desktop initialization.
+The total may also include thread scheduling. These timings can overlap window
+creation; do not add them together as a serial startup budget.
+
+Performance Lab no longer animates its own progress indicator during measurement.
+It waits briefly for the initial redraw, samples both process CPU counters over
+one shared three-second interval using actual elapsed monotonic time, then runs
+memory and marketplace diagnostics. CPU is expressed relative to one core; it
+can exceed 100%. ps time precision varies by platform (notably coarse on Linux).
+The interval is approximate, includes the measurement code itself and should be
+run with no other interaction. There is no continuous sampler or added dependency.
+
+For comparison, restart the launcher and open/dismiss once, then sample. Repeat
+with a fresh daemon started hidden, wait until discovery finishes, open/dismiss
+three times, and sample again. Compare discovery worker versus UI delivery and
+first/latest open/focus, catalogue indexing and desktop initialization. A cold
+process does not guarantee a cold filesystem cache. Check the same 116-app
+catalogue (allowing actual installed application changes), keyboard input and
+native rounded corners. Do not retain native windows or change the renderer
+without a measured benefit.

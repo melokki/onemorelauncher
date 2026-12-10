@@ -15,16 +15,17 @@ pub(super) fn discover() -> Catalogue {
 
 fn visit(root: &Path, depth: usize, seen: &mut HashSet<String>, catalogue: &mut Catalogue) {
     if depth == 0 || !root.is_absolute() { return; }
-    for path in children(root, &mut catalogue.warnings) {
+    for child in children(root, &mut catalogue.warnings) {
+        let path = child.path;
         if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with('.')) { continue; }
-        if !path.is_dir() { continue; }
-        if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("app")) {
+        let bundle = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("app"));
+        if bundle && (child.kind.is_dir() || (child.kind.is_symlink() && path.is_dir())) {
             match read_bundle(&path) {
                 Ok(Some((id, app))) => if seen.insert(id) { catalogue.applications.push(app); },
                 Ok(None) => {},
                 Err(_) => catalogue.warnings += 1,
             }
-        } else if !path.is_symlink() {
+        } else if child.kind.is_dir() && !bundle {
             visit(&path, depth - 1, seen, catalogue);
         }
     }

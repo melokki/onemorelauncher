@@ -24,6 +24,10 @@ pub struct DeveloperSnapshot {
     pub pid: u32,
     pub applications: usize,
     pub discovery_ms: Option<f64>,
+    pub discovery_worker_ms: Option<f64>,
+    pub discovery_delivery_ms: Option<f64>,
+    pub catalogue_index_ms: Option<f64>,
+    pub desktop_init_ms: Option<f64>,
     pub first_open_ms: Option<f64>,
     pub last_open_ms: Option<f64>,
     pub first_focus_ms: Option<f64>,
@@ -506,6 +510,7 @@ mod tests {
         let listener = primary.listener().unwrap();
         record_developer_metrics(|snapshot| {
             snapshot.last_filter_ms = Some(0.125);
+            snapshot.discovery_worker_ms = Some(12.5);
             snapshot.first_plugin_query = Some(PluginQueryTiming { plugin: "org.example.fixture".into(), handshake_ms: 2.5, ..Default::default() });
         });
         let worker = thread::spawn(move || {
@@ -515,6 +520,7 @@ mod tests {
         let snapshot = endpoint.developer_snapshot().unwrap();
         assert_eq!(snapshot.pid, std::process::id());
         assert_eq!(snapshot.last_filter_ms, Some(0.125));
+        assert_eq!(snapshot.discovery_worker_ms, Some(12.5));
         assert_eq!(snapshot.first_plugin_query.unwrap().handshake_ms, 2.5);
         worker.join().unwrap();
     }
