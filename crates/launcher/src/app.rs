@@ -16,6 +16,24 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[derive(Debug)]
+pub enum Notice {
+    Info(String),
+    Error(String),
+}
+
+impl Notice {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Info(text) | Self::Error(text) => text,
+        }
+    }
+
+    pub fn is_error(&self) -> bool {
+        matches!(self, Self::Error(_))
+    }
+}
+
 pub const SEARCH_ID: &str = "launcher-search";
 const SCAN_TTL: Duration = Duration::from_secs(30);
 
@@ -93,7 +111,7 @@ struct App {
     last_scan: Option<Instant>,
     scan_started: Option<Instant>,
     launching: Option<window::Id>,
-    notice: Option<String>,
+    notice: Option<Notice>,
     tray: Option<tray::TrayIcon>,
     #[cfg(target_os = "macos")]
     hotkey: Option<oml_platform::Hotkey>,
@@ -354,8 +372,8 @@ impl App {
         let effect = match target {
             Target::Application(path) if self.plugins.active.is_none() && self.has_application(&path) => self.launch_path(path),
             Target::CopyPath(path) if self.plugins.active.is_none() && self.has_application(&path) => {
-                if let Some(value) = path.to_str() { self.notice = Some("Copy path requested".into()); iced::clipboard::write(value.to_owned()) }
-                else { self.notice = Some("Application path is not valid UTF-8".into()); Task::none() }
+                if let Some(value) = path.to_str() { self.notice = Some(Notice::Info("Copy path requested".into())); iced::clipboard::write(value.to_owned()) }
+                else { self.notice = Some(Notice::Error("Application path is not valid UTF-8".into())); Task::none() }
             }
             Target::Plugin { generation, result, action } => self.plugins.invoke_action(Some((generation, result)), Some(&action)),
             _ => Task::none(),
@@ -546,7 +564,7 @@ impl App {
                     }
                     Err(error) => {
                         eprintln!("Application discovery failed: {error}");
-                        self.notice = Some(String::from("Application discovery failed. Reopen to retry."));
+                        self.notice = Some(Notice::Error("Application discovery failed. Reopen to retry.".into()));
                     }
                 }
                 Task::none()
@@ -568,7 +586,7 @@ impl App {
                     Err(error) => {
                         eprintln!("Application launch failed: {error}");
                         if self.is_visible(id) {
-                            self.notice = Some(String::from("Could not launch application. See terminal output."));
+                            self.notice = Some(Notice::Error("Could not launch application. See terminal output.".into()));
                         }
                         Task::none()
                     }
@@ -778,11 +796,11 @@ impl App {
                             // Request the clipboard write before closing the window.
                             iced::clipboard::write(text).chain(self.dismiss())
                         } else {
-                            self.plugins.notice = Some("Copy requested. Edit the query to search again.".into());
+                            self.plugins.notice = Some(Notice::Info("Copy requested. Edit the query to search again.".into()));
                             iced::clipboard::write(text)
                         }
                     }
-                    Ok(Outcome::Done) => { self.plugins.notice = Some("Action completed. Edit the query to search again.".into()); Task::none() }
+                    Ok(Outcome::Done) => { self.plugins.notice = Some(Notice::Info("Action completed. Edit the query to search again.".into())); Task::none() }
                     Ok(Outcome::ReplaceQuery(query)) => {
                         if let Some(mut value) = self.plugins.active.clone() {
                             value.query = query;
@@ -797,12 +815,12 @@ impl App {
                         } else { Task::none() }
                     }
                     Ok(Outcome::OpenUrl(url)) => background("oml-open-url", move || applications::open_url(&url), move |result| Message::UrlOpened(generation, result)),
-                    Err(error) => { self.plugins.notice = Some(error); Task::none() }
+                    Err(error) => { self.plugins.notice = Some(Notice::Error(error)); Task::none() }
                 };
                 Task::batch([task, effect])
             }
             Message::UrlOpened(generation, result) if generation == self.plugins.generation() && matches!(self.window, WindowState::Visible(_)) => {
-                self.plugins.notice = Some(result.map_or_else(|error| error, |()| "Opened URL".into()));
+                self.plugins.notice = Some(result.map_or_else(Notice::Error, |()| Notice::Info("Opened URL".into())));
                 Task::none()
             }
             Message::ToggleActions(id) if self.is_visible(id) => self.toggle_actions(),
@@ -827,7 +845,7 @@ impl App {
                     mouse::ScrollDelta::Pixels { y, .. } => {
                         self.scroll_pixels += -y;
                         let row_pitch = if self.palette.is_some() { window_layout::ACTION_ROW_HEIGHT } else if self.plugins.active.is_some() { window_layout::PLUGIN_ROW_HEIGHT } else { window_layout::APP_ROW_HEIGHT };
-                        let row_pitch = f32::from(row_pitch) + 3.0;
+                        let row_pitch = f32::from(row_pitch + window_layout::ROW_GAP);
                         let rows = (self.scroll_pixels / row_pitch).trunc().clamp(-6.0, 6.0) as i32;
                         if rows != 0 { self.scroll_pixels %= row_pitch; }
                         rows
@@ -877,7 +895,7 @@ impl App {
         if let Some(active) = &self.plugins.active {
             return view::plugin_search(self.search.query(), &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin));
         }
-        view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref(), id)
+        view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_ref(), id)
     }
 
     fn theme(&self, _: window::Id) -> Theme { self.theme.iced() }

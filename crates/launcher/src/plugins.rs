@@ -1,6 +1,6 @@
 //! Plugin search. Only one request is outstanding; superseded work is
 //! cancelled, and the newest pending query replaces all intermediate queries.
-use crate::{activation::Trigger, app::Message};
+use crate::{activation::Trigger, app::{Message, Notice}};
 use iced::{Task, futures::channel::oneshot};
 use oml_config::Paths;
 use oml_plugin_config::approvals::Approvals;
@@ -165,7 +165,7 @@ pub struct PluginSearch {
     pub selected: usize,
     pub reply: Option<PluginReply>,
     pub presentation: Option<Presentation>,
-    pub notice: Option<String>,
+    pub notice: Option<Notice>,
     pub busy: bool,
     generation: u64,
     pending: bool,
@@ -202,7 +202,7 @@ impl PluginSearch {
         // At most one querying/acting worker and one worker reaping an old
         // session. Never grow the worker count on rapid input.
         if self.workers.len() >= 2 {
-            self.notice = Some("Previous plugin is still stopping. Edit the query to retry.".into());
+            self.notice = Some(Notice::Error("Previous plugin is still stopping. Edit the query to retry.".into()));
             return Task::none();
         }
         self.busy = true;
@@ -216,7 +216,7 @@ impl PluginSearch {
         if generation == self.generation && self.active.is_some() {
             match result {
                 Ok(reply) => { self.presentation = Some(reply.presentation.clone()); self.reply = Some(reply); },
-                Err(error) => self.notice = Some(error),
+                Err(error) => self.notice = Some(Notice::Error(error)),
             }
         }
         self.pump(paths)
