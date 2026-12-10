@@ -88,6 +88,7 @@ pub enum Message {
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh, ReloadConfiguration,
     Refreshed(Box<Snapshot>), IpcFailed(String),
     Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
+    RecordShortcut, RecordedKey(iced::keyboard::Key, iced::keyboard::Modifiers), CancelShortcutRecording, ResetShortcut,
     ConfirmReset, CancelReset, ResetHistory,
     StartLauncher, StartOnboarding, OnboardingNext, OnboardingBack, FinishOnboarding,
     Saved(Box<Snapshot>, Result<String, String>),
@@ -147,6 +148,7 @@ pub struct App {
     pub last_snapshot_at: Option<std::time::Instant>,
     pub saving: bool,
     pub shortcut_input: String,
+    pub recording_shortcut: bool,
     pub theme_input: String,
     pub confirm_reset: bool,
     pub notice: Option<Result<String, String>>,
@@ -163,14 +165,20 @@ pub fn run(page: Page, listener: UnixListener, start_launcher: bool) -> iced::Re
     iced::daemon(move || App::boot(page, &listener, start_launcher), App::update, crate::view::manager)
         .title(|_: &App, _: window::Id| String::from("One More Launcher Manager"))
         .theme(|app: &App, _: window::Id| app.theme.iced())
-        .subscription(|_: &App| Subscription::batch([
+        .subscription(|app: &App| Subscription::batch([
             window::close_events().map(Message::Closed),
             window::close_requests().map(Message::Closed),
-            iced::event::listen_with(|event, status, _| match event {
+            if app.recording_shortcut {
+                iced::event::listen_with(|event, _, _| match event {
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, repeat: false, .. }) => Some(Message::RecordedKey(key, modifiers)),
+                    iced::Event::Window(window::Event::Unfocused) => Some(Message::CancelShortcutRecording),
+                    _ => None,
+                })
+            } else { iced::event::listen_with(|event, status, _| match event {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), repeat: false, .. }) => Some(Message::CancelDialog),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab), modifiers, repeat: false, .. }) if status == iced::event::Status::Ignored => Some(Message::FocusNext(modifiers.shift())),
                 _ => None,
-            }),
+            }) },
         ]))
         .run()
 }
@@ -210,7 +218,7 @@ impl App {
             #[cfg(feature = "dev-tools")] gallery: Default::default(),
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
-            refreshing: true, last_snapshot_at: None, saving: false, shortcut_input: String::new(), theme_input: String::new(),
+            refreshing: true, last_snapshot_at: None, saving: false, shortcut_input: String::new(), recording_shortcut: false, theme_input: String::new(),
             confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, start_launcher, finishing_onboarding: false, ipc_error: None, id,
         };
         if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
@@ -480,6 +488,7 @@ impl App {
                 return self.save_plugin_settings();
             }
             Message::Navigate(page) => {
+                self.recording_shortcut = false;
                 #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
                 if self.page == Page::PluginDetail && page != Page::PluginDetail { self.reset_plugin_draft(); }
@@ -487,6 +496,7 @@ impl App {
                 return Task::batch([reset_scroll(), self.maybe_refresh_catalogue()]);
             }
             Message::Activate(page) => {
+                self.recording_shortcut = false;
                 #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
                 self.confirm_plugin_defaults = false;
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
@@ -560,9 +570,27 @@ impl App {
                 return self.edit(Edit::CompleteOnboarding);
             }
             Message::Edit(edit) => return self.edit(edit),
+            Message::RecordShortcut if self.shortcut_editable() && self.page == Page::Shortcuts && self.onboarding.is_none() => {
+                self.recording_shortcut = true;
+                self.notice = None;
+            }
+            Message::CancelShortcutRecording => self.recording_shortcut = false,
+            Message::RecordedKey(key, modifiers) if self.recording_shortcut => {
+                use iced::keyboard::{Key, key::Named};
+                if key == Key::Named(Named::Escape) && modifiers.is_empty() {
+                    self.recording_shortcut = false;
+                } else if let Some(value) = recorded_shortcut(&key, modifiers) {
+                    self.recording_shortcut = false;
+                    if self.shortcut_editable() { self.shortcut_input = value; }
+                }
+            }
+            Message::ResetShortcut if self.shortcut_editable() && self.page == Page::Shortcuts => {
+                self.recording_shortcut = false;
+                self.shortcut_input = Preferences::default().shortcuts.toggle_launcher;
+            }
             Message::ShortcutInput(value) if self.editable() => self.shortcut_input = value,
             Message::ThemeInput(value) if self.editable() => self.theme_input = value,
-            Message::SaveShortcut => return self.edit(Edit::Shortcut(self.shortcut_input.clone())),
+            Message::SaveShortcut if !self.recording_shortcut && self.shortcut_editable() => return self.edit(Edit::Shortcut(self.shortcut_input.clone())),
             Message::SaveTheme => return self.edit(Edit::Theme(self.theme_input.clone())),
             Message::ConfirmReset if self.editable() && self.page == Page::Search && matches!(&self.snapshot.connection, Connection::Connected) => self.confirm_reset = true,
             Message::CancelReset => self.confirm_reset = false,
@@ -624,11 +652,16 @@ impl App {
         (cancel, self.marketplace_generation)
     }
 
+    pub fn shortcut_editable(&self) -> bool {
+        cfg!(target_os = "macos") && self.editable() && matches!(&self.snapshot.connection, Connection::Connected)
+    }
+
     pub fn editable(&self) -> bool {
         !self.refreshing && !self.saving && self.snapshot.preferences.is_some()
     }
 
     fn install_snapshot(&mut self, snapshot: Snapshot) {
+        self.recording_shortcut = false;
         if let Some(theme) = &snapshot.theme {
             // Custom theme files may change without changing their name.
             if palette_key(theme.palette) != palette_key(self.theme.palette) { self.artwork = Default::default(); }
@@ -860,5 +893,43 @@ mod tests {
         for area in Area::ALL {
             for page in area.pages() { assert_eq!(page.area(), area); }
         }
+    }
+}
+
+/// Convert an unmodified logical key to the existing global-hotkey syntax.
+/// Modifier-only and unsupported key presses leave the recorder listening.
+fn recorded_shortcut(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<String> {
+    use iced::keyboard::{Key, key::Named};
+    if !(modifiers.control() || modifiers.alt() || modifiers.logo()) { return None; }
+    let key = match key {
+        Key::Character(value) if value.len() == 1 && value.as_bytes()[0].is_ascii_alphanumeric() => value.to_ascii_lowercase(),
+        Key::Named(Named::Space) => "space".into(),
+        Key::Named(Named::Enter) => "enter".into(),
+        Key::Named(Named::Tab) => "tab".into(),
+        Key::Named(Named::ArrowUp) => "arrowup".into(),
+        Key::Named(Named::ArrowDown) => "arrowdown".into(),
+        Key::Named(Named::ArrowLeft) => "arrowleft".into(),
+        Key::Named(Named::ArrowRight) => "arrowright".into(),
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    if modifiers.control() { parts.push("ctrl"); }
+    if modifiers.alt() { parts.push("alt"); }
+    if modifiers.shift() { parts.push("shift"); }
+    if modifiers.logo() { parts.push("super"); }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+#[cfg(test)]
+mod shortcut_recording_tests {
+    use super::*;
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    #[test]
+    fn records_only_supported_modified_keys() {
+        assert_eq!(recorded_shortcut(&Key::Named(Named::Space), Modifiers::CTRL | Modifiers::SHIFT).as_deref(), Some("ctrl+shift+space"));
+        assert!(recorded_shortcut(&Key::Named(Named::Space), Modifiers::SHIFT).is_none());
+        assert!(recorded_shortcut(&Key::Named(Named::Escape), Modifiers::CTRL).is_none());
+        assert_eq!(recorded_shortcut(&Key::Character("K".into()), Modifiers::ALT | Modifiers::SHIFT).as_deref(), Some("alt+shift+k"));
     }
 }

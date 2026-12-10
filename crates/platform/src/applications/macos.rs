@@ -40,8 +40,8 @@ fn read_bundle(path: &Path) -> Result<Option<(String, Application)>, plist::Erro
     let filename = path.file_stem().and_then(|name| name.to_str()).unwrap_or("Application");
     let name = string("CFBundleDisplayName").or_else(|| string("CFBundleName")).unwrap_or(filename).to_owned();
     let id = string("CFBundleIdentifier").map(str::to_lowercase).unwrap_or_else(|| path.canonicalize().unwrap_or_else(|_| path.to_owned()).to_string_lossy().into_owned());
-    let description = string("CFBundleIdentifier").unwrap_or("").to_owned();
-    Ok(Some((id, Application { name, description, keywords: filename.to_owned(), path: path.to_owned() })))
+    let keywords = format!("{filename} {}", string("CFBundleIdentifier").unwrap_or(""));
+    Ok(Some((id, Application { name, description: String::new(), keywords, path: path.to_owned() })))
 }
 
 #[cfg(test)]
@@ -58,7 +58,10 @@ mod tests {
         info.insert("CFBundleIdentifier".into(), Value::String("org.example.demo".into()));
         let value = Value::Dictionary(info.clone());
         value.to_file_xml(&path).unwrap();
-        assert_eq!(read_bundle(&root).unwrap().unwrap().1.name, "Demo Display");
+        let app = read_bundle(&root).unwrap().unwrap().1;
+        assert_eq!(app.name, "Demo Display");
+        assert!(app.description.is_empty());
+        assert!(app.keywords.contains("org.example.demo"));
         value.to_file_binary(&path).unwrap();
         assert_eq!(read_bundle(&root).unwrap().unwrap().0, "org.example.demo");
         info.insert("CFBundleIdentifier".into(), Value::String("local.one-more-launcher.manager".into()));

@@ -85,6 +85,7 @@ pub fn view(app: &App, p: Palette) -> Column<'_, Message> {
             components::preference("Stepper","An integer from 1 to 15.",stepper,p),
             components::preference("Selection","Example enumerated value.",select.into(),p),
         ],p),
+        heading("Keyboard hints",p),components::group([oml_design_system::keycap::keys("ctrl+shift+space",false,p),oml_design_system::keycap::keys("alt+enter+esc+up+down",true,p)],p),
         heading("List items and menus",p),list_item::item(row![text("Example extension").size(m::BODY).width(Length::Fill),menu].padding(8).align_y(Alignment::Center).into(),p),
         components::accordion(&app.artwork,"Example accordion",state.expanded,msg(Interaction::Accordion),Some(text("Expanded content").size(m::BODY).color(p.muted).into()),p),
         heading("Progress and output",p),components::group([progress.into(),operation::console_for(LOG,state.follow,LOG_ID,|offset| msg(Interaction::Scrolled(offset)),msg(Interaction::Follow),p)],p),

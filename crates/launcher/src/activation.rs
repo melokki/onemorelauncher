@@ -32,6 +32,7 @@ impl Trigger {
 #[derive(Debug, Clone)]
 struct Entry {
     id: String,
+    name: String,
     prefixes: Vec<String>,
     math: bool,
 }
@@ -56,9 +57,13 @@ impl ActivationIndex {
             }).collect();
             let math = manifest.activation.contains(&Activation::MathExpression)
                 && load_settings(paths, manifest).is_ok_and(|settings| automatic(&settings));
-            if !prefixes.is_empty() || math { entries.push(Entry { id: id.into(), prefixes, math }); }
+            entries.push(Entry { id: id.into(), name: manifest.name.clone(), prefixes, math });
         }
         Ok(Self(entries))
+    }
+
+    pub fn name(&self, id: &str) -> Option<&str> {
+        self.0.iter().find(|entry| entry.id == id).map(|entry| entry.name.as_str())
     }
 
     pub fn route(&self, input: &str) -> Option<(PluginActivation, Trigger)> {
@@ -156,7 +161,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, prefix: &str, math: bool) -> Entry {
-        Entry { id: id.into(), prefixes: vec![prefix.into()], math }
+        Entry { id: id.into(), name: id.into(), prefixes: vec![prefix.into()], math }
     }
 
     #[test]
@@ -188,7 +193,9 @@ mod tests {
         assert!(ActivationIndex::load(&paths).unwrap().route("2+2").is_none());
         let mut approvals = Approvals::load(&paths).unwrap();
         approvals.enable(&paths, package.manifest()).unwrap();
-        assert!(ActivationIndex::load(&paths).unwrap().route("2+2").is_some());
+        let approved = ActivationIndex::load(&paths).unwrap();
+        assert!(approved.route("2+2").is_some());
+        assert_eq!(approved.name("org.example.calc"), Some("Fixture"));
         let original = load_settings(&paths, package.manifest()).unwrap();
         let mut changed = original.clone();
         changed.insert("automatic".into(), Value::Boolean(false));

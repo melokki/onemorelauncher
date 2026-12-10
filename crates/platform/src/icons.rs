@@ -21,6 +21,29 @@ pub fn load(path: &Path) -> Option<IconPixels> {
     { linux_icon(path) }
 }
 
+/// Read plugin-owned artwork without executing plugin code. Invalid or missing
+/// sidecars are presentation failures only. Limit both file and decoded size.
+pub fn plugin_artwork(directory: &Path) -> Option<IconPixels> {
+    use std::{fs, io::Read};
+    use image::ImageDecoder;
+    const MAX: u64 = 32 * 1024;
+    let path = directory.join("icon.png");
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX { return None; }
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(MAX + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX { return None; }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(256);
+    limits.max_image_height = Some(256);
+    limits.max_alloc = Some(2 * 1024 * 1024);
+    let decoder = image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits).ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > 256 || height > 256 { return None; }
+    let thumb = image::DynamicImage::from_decoder(decoder).ok()?.thumbnail(ICON_SIZE, ICON_SIZE).to_rgba8();
+    Some(IconPixels { width: thumb.width(), height: thumb.height(), rgba: thumb.into_raw() })
+}
+
 fn decode(bytes: Vec<u8>, format: image::ImageFormat) -> Option<IconPixels> {
     if bytes.len() > MAX_INPUT_BYTES { return None; }
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
@@ -159,5 +182,28 @@ mod tests {
         let format = image::ImageFormat::Png;
         assert!(decode(vec![0, 1, 2], format).is_none());
         assert!(load(Path::new("relative.app")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod plugin_artwork_tests {
+    use super::*;
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+    #[test]
+    fn validates_and_bounds_plugin_artwork() {
+        let root = std::env::temp_dir().join(format!("oml-artwork-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("icon.png");
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes).write_image(&vec![128; 128 * 128 * 4], 128, 128, image::ExtendedColorType::Rgba8).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let pixels = plugin_artwork(&root).unwrap();
+        assert_eq!((pixels.width, pixels.height), (64, 64));
+        assert_eq!(pixels.rgba.len(), 64 * 64 * 4);
+        std::fs::write(&path, [0; 16]).unwrap();
+        assert!(plugin_artwork(&root).is_none());
+        std::fs::write(&path, vec![0; 32 * 1024 + 1]).unwrap();
+        assert!(plugin_artwork(&root).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

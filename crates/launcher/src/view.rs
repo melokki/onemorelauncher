@@ -5,6 +5,7 @@ use iced::widget::{Column, Id, button, column, container, image, rich_text, row,
 use iced::{Alignment, Element, Length};
 use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
+use oml_design_system::{Palette, keycap};
 
 pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a str>, id: iced::window::Id) -> Element<'a, Message> {
     let p = theme.palette;
@@ -68,7 +69,7 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
         let content = row![
             icon,
             labels,
-            text(if selected { "↵" } else { "" }).size(15).color(p.accent_bright).width(18),
+            container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25),
         ].align_y(Alignment::Center).spacing(10);
         results = results.push(button(content)
             .width(Length::Fill)
@@ -79,17 +80,7 @@ pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a Launche
     }
 
     let divider = || container(text("")).width(Length::Fill).height(1).style(move |_| p.divider());
-    let footer = row![
-        text("One More Launcher").size(12).color(p.accent_bright),
-        text(env!("CARGO_PKG_VERSION")).size(11).color(p.muted).width(Length::Fill),
-        text("↑ ↓ Navigate").size(12).color(p.muted),
-        text("↵ Open").size(12).color(p.foreground),
-        button(text("Alt+↵ Actions").size(12).color(p.muted)).padding([3,5]).style(move |_, status| p.result(false, status)).on_press_maybe((!launching && search.selected().is_some()).then_some(Message::ToggleActions(id))),
-        button(text("Esc Dismiss").size(12).color(p.muted))
-            .padding([3, 5])
-            .style(move |_, status| p.result(false, status))
-            .on_press(Message::Command(Command::Close)),
-    ].spacing(10).align_y(Alignment::Center);
+    let footer = footer(p, "", "Open", !launching && search.selected().is_some(), search.result_count() > 1, id, Message::Command(Command::Close));
 
     let layout = column![search_field, header, results.height(Length::Fill), divider(), footer]
         .spacing(9)
@@ -106,17 +97,21 @@ fn shorten(value: &str, limit: usize) -> String {
     if chars.next().is_some() { format!("{prefix}…") } else { prefix }
 }
 
-pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
+pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>) -> Element<'a, Message> {
     let p = theme.palette;
     let field = text_input("@plugin-id query", query).id(Id::new(SEARCH_ID))
         .on_input(Message::QueryChanged).size(22).padding([12, 14]).width(Length::Fill)
         .style(move |_, status| p.input(status));
-    let heading = state.active.as_ref().map_or_else(|| "Plugin".to_owned(), |value| {
-        let mut heading = value.plugin.clone();
-        if let Some(mode) = &value.mode { heading.push_str(&format!(" · {mode}")); }
-        if let Some(cwd) = &value.cwd { heading.push_str(&format!(" · {}", shorten(cwd, 55))); }
+    let name = state.presentation.as_ref().map_or(name_hint.unwrap_or("Extension"), |value| value.name.as_str());
+    let heading = state.active.as_ref().map_or_else(|| name.to_owned(), |value| {
+        let mut heading = shorten(name, 44);
+        if let Some(mode) = &value.mode { heading.push_str(&format!(" · {}", shorten(mode, 24))); }
+        if let Some(cwd) = &value.cwd { heading.push_str(&format!(" · {}", shorten(cwd, 40))); }
         heading
     });
+    let artwork: Element<'a, Message> = state.presentation.as_ref().and_then(|value| value.icon.as_ref())
+        .map_or_else(|| text("◇").size(14).color(p.accent_bright).into(), |handle| image(handle.clone()).width(18).height(18).into());
+    let header = row![artwork, text(heading).size(12).color(p.muted)].spacing(6).align_y(Alignment::Center);
     let mut results = Column::new().spacing(3).width(Length::Fill);
     if state.busy {
         results = results.push(text("Waiting for plugin…").size(14).color(p.muted));
@@ -127,7 +122,7 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
             let mut labels = column![text(shorten(&item.title, 64)).size(16).color(if selected { p.selection_text } else { p.foreground })].width(Length::Fill);
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 70)).size(11).color(p.muted)); }
             let action = item.actions.first().map_or("", |action| action.label.as_str());
-            let content = row![labels, text(shorten(action, 24)).size(12).color(p.accent_bright)].spacing(8).align_y(Alignment::Center);
+            let content = row![labels, text(if selected { shorten(action, 24) } else { String::new() }).size(12).color(p.accent_bright)].spacing(8).align_y(Alignment::Center);
             results = results.push(button(content).width(Length::Fill).height(46).padding([4, 9])
                 .style(move |_, status| p.result(selected, status))
                 .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
@@ -135,9 +130,9 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
     } else if let Some(notice) = &state.notice {
         results = results.push(text(shorten(notice, 240)).size(14).color(p.foreground));
     }
-    let footer = row![text("Plugin search").size(12).color(p.accent_bright).width(Length::Fill),
-        button(text("Alt+↵ Actions").size(12).color(p.muted)).padding([3,5]).style(move |_, status| p.result(false, status)).on_press_maybe((!state.busy && state.reply.as_ref().is_some_and(|r| !r.items.is_empty())).then_some(Message::ToggleActions(id))), text("↑ ↓ · ↵ Action · Esc").size(12).color(p.muted)].align_y(Alignment::Center);
-    let layout = column![field, text(heading).size(12).color(p.secondary), results.height(Length::Fill),
+    let action = state.reply.as_ref().and_then(|r| r.items.get(state.selected)).and_then(|i| i.actions.first()).map(|a| shorten(&a.label, 24));
+    let footer = footer(p, name, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|r| r.items.len() > 1), id, Message::Command(Command::Close));
+    let layout = column![field, header, results.height(Length::Fill),
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer]
         .spacing(9).width(Length::Fill).height(Length::Fill).padding(14);
     container(layout).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
@@ -152,9 +147,28 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
     let mut rows = Column::new().spacing(3).width(Length::Fill);
     for index in start..end {
         let selected = state.selected == index;
-        let content = row![text(shorten(&state.choices[index].0, 85)).size(16).width(Length::Fill), text(if selected { "↵" } else { "" }).color(p.accent_bright)].align_y(Alignment::Center);
+        let content = row![text(shorten(&state.choices[index].0, 85)).size(16).width(Length::Fill), container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25)].align_y(Alignment::Center);
         rows = rows.push(button(content).width(Length::Fill).height(40).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
     }
-    let footer = row![text(format!("{}–{} of {}", start+1, end, state.choices.len())).size(12).color(p.muted).width(Length::Fill), text("↑ ↓ Navigate · ↵ Run").size(12).color(p.muted), button(text("Esc Back").size(12)).padding([3,5]).style(move |_, status| p.result(false, status)).on_press(Message::Escape(id))].align_y(Alignment::Center).spacing(8);
+    let footer = footer(p, "Actions", "Run", false, state.choices.len() > 1, id, Message::Escape(id));
     container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), rows.height(Length::Fill), footer].spacing(9).padding(14).width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| p.panel()).into()
+}
+
+fn hint<'a>(keys: &str, label: &str, p: Palette) -> Element<'a, Message> {
+    row![keycap::keys(keys, true, p), text(label.to_owned()).size(11).color(p.muted)]
+        .spacing(4).align_y(Alignment::Center).into()
+}
+
+fn footer<'a>(p: Palette, context: &str, primary: &str, actions: bool, navigate: bool, id: iced::window::Id, dismiss: Message) -> Element<'a, Message> {
+    let is_palette = matches!(&dismiss, Message::Escape(_));
+    let mut footer = row![text("»").size(18).color(p.accent_bright), text(shorten(context, 22)).size(11).color(p.muted).width(Length::Fill)]
+        .spacing(8).align_y(Alignment::Center);
+    if navigate { footer = footer.push(hint("up+down", "Navigate", p)); }
+    if actions || is_palette { footer = footer.push(hint("enter", primary, p)); }
+    if !is_palette {
+        footer = footer.push(button(hint("alt+enter", "Actions", p)).padding(2)
+            .style(move |_, status| p.result(false, status)).on_press_maybe(actions.then_some(Message::ToggleActions(id))));
+    }
+    footer.push(button(hint("esc", if is_palette { "Back" } else { "Dismiss" }, p)).padding(2)
+        .style(move |_, status| p.result(false, status)).on_press(dismiss)).into()
 }

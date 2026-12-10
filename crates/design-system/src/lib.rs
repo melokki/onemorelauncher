@@ -4,6 +4,8 @@ use iced::{Border, Color, Theme, theme};
 use oml_config::theme::ThemeFile;
 use std::path::Path;
 
+pub mod keycap;
+
 const DARK: &str = include_str!("../../../themes/forgejo-dark.ron");
 const LIGHT: &str = include_str!("../../../themes/forgejo-light.ron");
 

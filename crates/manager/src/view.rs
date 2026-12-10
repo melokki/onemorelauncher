@@ -1,4 +1,5 @@
 //! Manager layout. No colors are hardcoded here; all styles use the shared palette.
+use oml_design_system::keycap;
 use crate::app::{App, Area, Connection, Message, Page};
 use crate::components::{self, Art, controls::{self, Variant}, dropdown_menu::{self, Action}, list_item, operation::{self, Stage}};
 use crate::preferences::Edit;
@@ -215,45 +216,68 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
     let editable = app.editable();
     let connected = matches!(&app.snapshot.connection, Connection::Connected);
     let layout = match app.page {
-        Page::General => column![
-            description("Configure startup and everyday launcher behaviour.", p),
-            shortcut_panel(shortcut, p, true),
-            section("Desktop integration", p),
-            components::group([
+        Page::General => {
+            let shortcut_control: Element<'_, Message> = if cfg!(target_os = "macos") {
+                button(row![keycap::keys(shortcut,false,p), text("›").color(p.muted)].spacing(8).align_y(Alignment::Center))
+                    .padding(3).style(move |_,status| controls::style(p,Variant::Ghost,status)).on_press(Message::Navigate(Page::Shortcuts)).into()
+            } else { controls::control("Desktop settings", Message::Navigate(Page::Shortcuts),true,Variant::Outline,controls::STANDARD,p) };
+            let mut rows = vec![
                 login_controls(app, p),
-                components::preference("Launcher", "The background search process.", if matches!(&app.snapshot.connection, Connection::Offline) { controls::control("Start launcher", Message::StartLauncher, editable, Variant::Primary, controls::STANDARD,p) } else { text(app.snapshot.connection.label()).size(m::CAPTION).color(p.muted).into() },p),
                 switch("Menu bar / tray icon", "Quick access to the launcher and Manager. You can reopen Manager from the CLI when hidden.", prefs.is_some_and(|v| v.general.show_tray_icon), editable, Edit::Tray, p),
                 switch("Dismiss on focus loss", "Close search when switching applications.", prefs.is_some_and(|v| v.general.dismiss_on_focus_loss), editable, Edit::Dismiss, p),
-            ],p),
+            ];
+            if matches!(&app.snapshot.connection, Connection::Offline) {
+                rows.push(components::preference("Launcher", "The background search process is not running.", controls::control("Start launcher",Message::StartLauncher,editable,Variant::Primary,controls::STANDARD,p),p));
+            }
+            column![
+            description("Configure startup and everyday launcher behaviour.", p),
+            section("Desktop integration", p),
+            components::group(rows,p),
+            section("Activation",p),
+            components::group([components::preference("Global shortcut", "Open the launcher from anywhere.",shortcut_control,p)],p),
             section("Setup",p),
             components::group([components::preference("Welcome setup", "Review the shortcut, theme and startup settings.", controls::control("Replay setup", Message::StartOnboarding, editable, Variant::Outline, controls::STANDARD,p),p)],p),
             description("Changes are saved automatically and applied to the running launcher.", p),
-        ],
+        ]
+        }
         Page::Appearance => {
             let selected = prefs.map_or("Unavailable", |v| v.appearance.theme.as_str());
             let mut input = text_input("Absolute path to a theme file", &app.theme_input).padding(10).style(move |_, status| p.input(status));
             if editable { input = input.on_input(Message::ThemeInput); }
             column![description("Choose how the launcher and Manager look. Selecting a theme saves it immediately.", p),
-                components::group([preference("Saved theme", "Read from config.ron", selected, p)],p),
                 row![theme_card(false, app.dark.palette, p, selected == "forgejo-dark", editable), theme_card(true, app.light.palette, p, selected == "forgejo-light", editable)].spacing(m::MEDIUM),
                 section("Custom themes", p),
-                description("Enter an absolute path to a RON theme (legacy TOML themes also work).", p),
+                description(if selected != "forgejo-dark" && selected != "forgejo-light" && app.snapshot.theme.is_some() { "Custom theme active. Enter an absolute path to change it." } else { "Enter an absolute path to a RON theme (legacy TOML themes also work)." }, p),
                 components::group([row![input, controls::control("Apply theme", Message::SaveTheme, editable && app.theme_input.as_str() != selected, Variant::Primary, controls::STANDARD,p)].spacing(8).align_y(Alignment::Center).into()],p),
             ]
         }
         Page::Shortcuts => {
-            let mut content = column![description("Configure the way you activate your launcher.", p), shortcut_panel(shortcut, p, false)];
+            let mut content = column![description("Customize how you interact with the launcher.", p), section("Global shortcuts",p)];
             if cfg!(target_os = "macos") {
-                let enabled = editable && connected;
-                let mut input = text_input("ctrl+shift+space", &app.shortcut_input).padding(10).style(move |_, status| p.input(status));
-                if enabled { input = input.on_input(Message::ShortcutInput); }
-                content = content.push(components::group([row![input, controls::control("Apply shortcut", Message::SaveShortcut, enabled && app.shortcut_input.as_str() != shortcut, Variant::Primary, controls::STANDARD,p)].spacing(8).align_y(Alignment::Center).into()],p))
-                    .push(description("Use a combination such as ctrl+shift+space or alt+shift+k. The launcher registers the replacement before releasing the previous shortcut. A CLI override must be removed before editing.", p));
+                let enabled = app.shortcut_editable();
+                let recorder: Element<'_,Message> = if app.recording_shortcut {
+                    controls::control("Press shortcut…", Message::CancelShortcutRecording, true, Variant::Outline, controls::STANDARD,p)
+                } else {
+                    button(keycap::keys(&app.shortcut_input,false,p)).padding(4).style(move |_,status| controls::style(p,Variant::Outline,status))
+                        .on_press_maybe(enabled.then_some(Message::RecordShortcut)).into()
+                };
+                content = content.push(components::group([components::preference("Toggle launcher", "Open or dismiss the search window.",
+                    row![recorder, controls::control("Reset", Message::ResetShortcut, enabled && !app.recording_shortcut,Variant::Ghost,controls::STANDARD,p)].spacing(6).align_y(Alignment::Center).into(),p)],p));
+                if app.recording_shortcut { content = content.push(description("Press Control, Option or Command with a letter, digit, Space, Enter, Tab or arrow. Esc cancels.",p)); }
+                else if app.shortcut_input.as_str() != shortcut {
+                    content = content.push(row![container(description("Review the new shortcut before applying.",p)).width(Length::Fill), controls::control("Apply shortcut",Message::SaveShortcut,enabled,Variant::Primary,controls::STANDARD,p)].spacing(8).align_y(Alignment::Center));
+                }
                 if !connected { content = content.push(description("Start the launcher to validate and apply a shortcut.", p)); }
             } else {
                 content = content.push(description("Linux shortcuts are managed by your desktop environment. Bind your preferred shortcut to:", p))
                     .push(text("one-more-launcher toggle").color(p.accent_bright));
             }
+            content = content.push(section("Launcher navigation",p)).push(components::group([
+                components::preference("Navigate results", "Move selection up or down.", keycap::keys("up+down",false,p),p),
+                components::preference("Activate result", "Run the selected result's primary action.", keycap::keys("enter",false,p),p),
+                components::preference("Show actions", "Open the contextual action palette.", keycap::keys("alt+enter",false,p),p),
+                components::preference("Dismiss launcher", "Close search or return from actions.", keycap::keys("esc",false,p),p),
+            ],p)).push(description("Navigation shortcuts are predefined.",p));
             content
         }
         Page::Search => {
@@ -623,7 +647,7 @@ fn onboarding(app: &App, step: usize, p: Palette) -> Element<'_, Message> {
                 description("No account. No mandatory plugins. Your preferences stay on your computer.", p)].spacing(12)).padding(24).width(Length::Fill).style(move |_| p.surface_panel()),
             description("Choose a shortcut, a theme and whether to start at login. You can skip or replay setup at any time. Changes are saved as you make them.", p)],
         1 => {
-            let mut body = column![text("One shortcut away.").size(32), description("Choose how to summon your launcher.", p), shortcut_panel(shortcut, p, false)];
+            let mut body = column![text("One shortcut away.").size(32), description("Choose how to summon your launcher.", p), shortcut_panel(shortcut, p)];
             if cfg!(target_os = "macos") {
                 let mut input = text_input("ctrl+shift+space", &app.shortcut_input).padding(10).style(move |_, status| p.input(status));
                 if ready && connected { input = input.on_input(Message::ShortcutInput); }
@@ -696,21 +720,17 @@ fn switch(title: &'static str, detail: &'static str, value: bool, enabled: bool,
     components::preference(title,detail,control.into(),p)
 }
 
-fn shortcut_panel<'a>(shortcut: &str, p: Palette, link: bool) -> Element<'a, Message> {
-    let mut keys = row![].spacing(m::SMALL).align_y(Alignment::Center);
-    for key in shortcut.split('+').take(6) {
-        keys = keys.push(container(text(key.trim().to_uppercase()).size(18).color(p.foreground)).padding([10, 14]).style(move |_| p.surface_panel()));
-    }
-    let mut content = column![text("Your shortcut").size(17).color(p.accent_bright), description("Always within reach.", p), keys].spacing(m::MEDIUM);
-    if link { content = content.push(nav("View shortcuts", false, Message::Navigate(Page::Shortcuts), p)); }
-    container(content).width(Length::Fill).padding(18).style(move |_| p.surface_panel()).into()
+fn shortcut_panel<'a>(shortcut: &str, p: Palette) -> Element<'a, Message> {
+    components::group([components::preference("Global shortcut", "Open the launcher from anywhere.", keycap::keys(shortcut,false,p),p)],p)
 }
 
 fn theme_card(light: bool, sample: Palette, p: Palette, selected: bool, enabled: bool) -> Element<'static, Message> {
     let preview = container(column![
         container(text("Search applications…").size(m::CAPTION).color(sample.muted)).padding(8).width(Length::Fill).style(move |_| sample.surface_panel()),
-        container(text("»  Ghostty").size(m::BODY).color(sample.selection_text)).padding(8).width(Length::Fill).style(move |_| iced::widget::container::Style::default().background(sample.selection)),
-        text("    Firefox").size(m::BODY).color(sample.foreground),
+        container(row![text("›_").color(sample.accent_bright),text("Ghostty").size(m::BODY).color(sample.selection_text)].spacing(7)).padding(6).width(Length::Fill).style(move |_| iced::widget::container::Style::default().background(sample.selection).border(iced::Border {radius: 4.0.into(), ..Default::default()})),
+        container(row![text("◎").color(sample.muted),text("Firefox").size(m::BODY).color(sample.foreground)].spacing(7)).padding([0,6]),
+        container(text("")).width(Length::Fill).height(1).style(move |_| sample.divider()),
+        row![text("»").color(sample.accent_bright).width(Length::Fill),keycap::key("enter",true,sample),text("Open").size(m::CAPTION).color(sample.muted)].spacing(4).align_y(Alignment::Center),
     ].spacing(6)).padding(10).width(Length::Fill).style(move |_| sample.panel());
     button(column![preview, row![text(if light { "Forgejo Light" } else { "Forgejo Dark" }).size(m::BODY).color(p.foreground).width(Length::Fill),text(if selected { "✓ Active" } else { "" }).size(m::CAPTION).color(p.accent_bright)].align_y(Alignment::Center)].spacing(10))
         .padding(10).width(Length::Fill).style(move |_, status| { let mut style = controls::style(p, Variant::Outline,status); if selected { style.border.color = p.accent; style.background = Some(p.surface.into()); } style }).on_press_maybe((enabled && !selected).then(|| Message::Edit(Edit::Theme(if light { "forgejo-light" } else { "forgejo-dark" }.into())))).into()

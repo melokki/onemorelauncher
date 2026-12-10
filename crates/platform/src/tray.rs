@@ -11,54 +11,19 @@ pub struct TrayIcon {
 #[cfg(target_os = "macos")]
 impl TrayIcon {
     pub fn set_shortcut(&self, shortcut: Option<&str>) {
-        self.open.set_text(open_label(shortcut));
-    }
-}
-
-// A label only, not a second accelerator registration.
-fn open_label(shortcut: Option<&str>) -> String {
-    shortcut.map_or_else(|| "Open Launcher".into(), |key| {
-        #[cfg(target_os = "macos")]
-        let key = macos_shortcut(key);
-        format!("Open Launcher ({key})")
-    })
-}
-
-// Display only: the existing global-hotkey registration remains the single owner.
-#[cfg(any(target_os = "macos", test))]
-fn macos_shortcut(shortcut: &str) -> String {
-    let mut modifiers = [false; 4];
-    let mut key = None;
-    for part in shortcut.split('+').map(str::trim) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => modifiers[0] = true,
-            "alt" | "option" => modifiers[1] = true,
-            "shift" => modifiers[2] = true,
-            "super" | "cmd" | "command" | "meta" => modifiers[3] = true,
-            _ if key.is_none() && !part.is_empty() => key = Some(part),
-            _ => return shortcut.to_owned(),
+        let accelerator = shortcut.and_then(menu_accelerator);
+        if let Err(error) = self.open.set_accelerator(accelerator) {
+            eprintln!("Could not update tray menu shortcut: {error}");
         }
+        self.open.set_text("Open Launcher");
     }
-    let Some(key) = key else { return shortcut.to_owned(); };
-    let mut label = String::new();
-    for (enabled, glyph) in modifiers.into_iter().zip(['⌃','⌥','⇧','⌘']) {
-        if enabled { label.push(glyph); }
-    }
-    match key.to_ascii_lowercase().as_str() {
-        "space" => label.push_str("Space"),
-        "enter" | "return" => label.push('↩'),
-        "escape" | "esc" => label.push('⎋'),
-        "tab" => label.push('⇥'),
-        "backspace" => label.push('⌫'),
-        "delete" => label.push('⌦'),
-        "arrowup" | "up" => label.push('↑'),
-        "arrowdown" | "down" => label.push('↓'),
-        "arrowleft" | "left" => label.push('←'),
-        "arrowright" | "right" => label.push('→'),
-        _ => label.push_str(&key.to_uppercase()),
-    }
-    label
 }
+
+#[cfg(target_os = "macos")]
+fn menu_accelerator(shortcut: &str) -> Option<tray_icon::menu::accelerator::Accelerator> {
+    shortcut.parse().ok()
+}
+
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent, menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +75,12 @@ fn pixels() -> Result<Vec<u8>, image::ImageError> {
 pub fn create(shortcut: Option<&str>) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     let header = MenuItem::new("One More Launcher", false, None);
-    let open = MenuItem::with_id("oml.open", open_label(shortcut), true, None);
+    #[cfg(target_os = "macos")]
+    let open = MenuItem::with_id("oml.open", "Open Launcher", true, shortcut.and_then(menu_accelerator));
+    #[cfg(target_os = "linux")]
+    let open = MenuItem::with_id("oml.open", "Open Launcher", true, None);
+    #[cfg(target_os = "linux")]
+    let _ = shortcut;
     let manager_available = manager::executable().is_ok();
     let settings = MenuItem::with_id("oml.settings", if manager_available { "Preferences…" } else { "Preferences (Manager not installed)" }, manager_available, None);
     let marketplace = MenuItem::with_id("oml.marketplace", if manager_available { "Extensions…" } else { "Extensions (Manager not installed)" }, manager_available, None);
@@ -149,21 +119,16 @@ mod tests {
         assert_eq!(action_for_id("oml.marketplace"), Some(Action::Manager(Page::Marketplace)));
         assert_eq!(action_for_id("oml.about"), Some(Action::Manager(Page::About)));
         assert_eq!(action_for_id("oml.reload"), None);
-        assert_eq!(open_label(None), "Open Launcher");
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(open_label(Some("ctrl+shift+space")), "Open Launcher (ctrl+shift+space)");
-        #[cfg(target_os = "macos")]
-        assert_eq!(open_label(Some("ctrl+shift+space")), "Open Launcher (⌃⇧Space)");
         assert_eq!(action_for_id("oml.quit"), Some(Action::Launcher(Command::Quit)));
         assert_eq!(action_for_id("unknown"), None);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_shortcut_uses_standard_modifier_order() {
-        assert_eq!(macos_shortcut("ctrl+space"), "⌃Space");
-        assert_eq!(macos_shortcut("cmd+shift+ctrl+alt+a"), "⌃⌥⇧⌘A");
-        assert_eq!(macos_shortcut("ctrl+arrowleft"), "⌃←");
-        assert_eq!(macos_shortcut("ctrl+"), "ctrl+");
+    fn native_menu_accepts_registered_shortcut_syntax() {
+        assert!(menu_accelerator("ctrl+space").is_some());
+        assert!(menu_accelerator("ctrl+shift+space").is_some());
+        assert!(menu_accelerator("ctrl+not-a-key").is_none());
     }
 
     #[test]

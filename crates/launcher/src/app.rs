@@ -802,8 +802,8 @@ impl App {
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         if let Some(palette) = &self.palette { return view::actions(palette, &self.theme, id); }
-        if self.plugins.active.is_some() {
-            return view::plugin_search(self.search.query(), &self.plugins, &self.theme, id);
+        if let Some(active) = &self.plugins.active {
+            return view::plugin_search(self.search.query(), &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin));
         }
         view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_deref(), id)
     }

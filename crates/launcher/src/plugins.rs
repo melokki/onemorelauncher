@@ -57,11 +57,19 @@ struct ActionRequest {
 #[derive(Debug, Clone)]
 pub struct PluginReply {
     pub items: Vec<SearchResult>,
+    presentation: Presentation,
     query_id: u64,
     actions: mpsc::SyncSender<ActionRequest>,
 }
 
-fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation) -> (Task<Message>, Option<JoinHandle<()>>) {
+#[derive(Debug, Clone)]
+pub struct Presentation {
+    pub name: String,
+    pub icon: Option<iced::widget::image::Handle>,
+    version: String,
+}
+
+fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation, cached: Option<Presentation>) -> (Task<Message>, Option<JoinHandle<()>>) {
     let (send, receive) = oneshot::channel();
     let worker = std::thread::Builder::new().name("oml-plugin-query".into()).spawn(move || {
         let result: Result<_, String> = (|| {
@@ -77,12 +85,17 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
             query.settings = settings.clone();
             let mut session = Session::start(&package, approval.clone(), TIMEOUT, &cancel).map_err(|error| error.to_string())?;
             let batch = session.query(query, &cancel).map_err(|error| error.to_string())?;
-            Ok((session, batch, package.manifest().clone(), approval, settings))
+            let manifest = package.manifest();
+            let presentation = cached.filter(|value| value.version == manifest.version && value.name == manifest.name).unwrap_or_else(|| Presentation {
+                name: manifest.name.clone(), version: manifest.version.clone(),
+                icon: oml_platform::icons::plugin_artwork(package.directory()).map(|pixels| iced::widget::image::Handle::from_rgba(pixels.width, pixels.height, pixels.rgba)),
+            });
+            Ok((session, batch, manifest.clone(), approval, settings, presentation))
         })();
         match result {
-            Ok((mut session, batch, manifest, original_approval, settings)) => {
+            Ok((mut session, batch, manifest, original_approval, settings, presentation)) => {
                 let (actions, inbox) = mpsc::sync_channel::<ActionRequest>(1);
-                let reply = PluginReply { items: batch.items, query_id: batch.query_id, actions };
+                let reply = PluginReply { items: batch.items, presentation, query_id: batch.query_id, actions };
                 if send.send(Ok(reply)).is_ok() && let Ok(action) = inbox.recv() {
                     // Re-read the current grant before invoking. Revocation or package
                     // version changes invalidate the lease, even without reopening.
@@ -116,6 +129,7 @@ pub struct PluginSearch {
     pub active: Option<PluginActivation>,
     pub selected: usize,
     pub reply: Option<PluginReply>,
+    pub presentation: Option<Presentation>,
     pub notice: Option<String>,
     pub busy: bool,
     generation: u64,
@@ -130,13 +144,16 @@ impl PluginSearch {
         self.generation = self.generation.wrapping_add(1);
         self.active = None;
         self.reply = None;
+        self.presentation = None;
         self.pending = false;
         self.trigger = Trigger::Explicit;
         self.notice = None;
         self.selected = 0;
     }
     pub fn set(&mut self, value: PluginActivation, trigger: Trigger, paths: &Paths) -> Task<Message> {
+        let cached = if self.active.as_ref().is_some_and(|active| active.plugin == value.plugin) { self.presentation.take() } else { None };
         self.clear();
+        self.presentation = cached;
         self.active = Some(value);
         self.trigger = trigger;
         self.pending = true;
@@ -155,7 +172,7 @@ impl PluginSearch {
         }
         self.busy = true;
         self.cancel = Cancellation::default();
-        let (task, worker) = query_task(paths.clone(), value, self.trigger.clone(), self.generation, self.cancel.clone());
+        let (task, worker) = query_task(paths.clone(), value, self.trigger.clone(), self.generation, self.cancel.clone(), self.presentation.clone());
         self.workers.extend(worker);
         task
     }
@@ -163,7 +180,7 @@ impl PluginSearch {
         self.busy = false;
         if generation == self.generation && self.active.is_some() {
             match result {
-                Ok(reply) => self.reply = Some(reply),
+                Ok(reply) => { self.presentation = Some(reply.presentation.clone()); self.reply = Some(reply); },
                 Err(error) => self.notice = Some(error),
             }
         }

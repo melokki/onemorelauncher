@@ -57,3 +57,27 @@ Both Performance Lab and the Component Gallery are omitted at compile time in or
 - Check the normal preference save paths, shortcut validation, login entry repair and theme loading. Cancel destructive dialogs with Escape and by clicking outside.
 - Run a resource sample and benchmark from Performance Lab; copy both outputs.
 - Test gallery controls and notification dismissal without changing a real preference or plugin. Confirm ordinary builds do not expose either development page.
+
+## Keyboard presentation and launcher results
+
+`oml-design-system::keycap` renders compact and regular key hints from the active
+semantic palette. The Manager shortcut recorder captures a supported modified
+key, then requires Apply before using the existing transactional registration
+flow. Escape, navigation and window focus loss cancel recording. Modifier-only
+presses and unsupported keys are ignored. Linux global activation is still
+managed by the desktop environment; the configured macOS shortcut is not shown
+as a registered Linux shortcut. Setup retains manual entry.
+
+The macOS tray uses the existing native menu accelerator API for the registered
+activation shortcut. No second global-hotkey registration is made. Verify that
+opening via the tray and toggling via the global shortcut each perform exactly
+one action on native macOS. No new Preferences or Quit keyboard bindings are
+assigned by this change.
+
+The launcher uses manifest names instead of plugin IDs and a bounded local PNG
+thumbnail (64 x 64 maximum), cached for the active plugin/version and released
+when leaving plugin mode. No plugin code is executed to obtain artwork. The
+activation index provides approved display names even before a query returns.
+macOS application bundle IDs remain searchable through keywords rather than
+being displayed as descriptions. Runtime/session optimization and adaptive
+window height are intentionally separate follow-up work.
