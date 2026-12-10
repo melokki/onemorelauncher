@@ -1,5 +1,4 @@
-//! Theme-aware Manager components. Artwork is generated locally and cached; no fonts,
-//! assets, rendering features or dependencies are added to the workspace.
+//! Theme-aware Manager components. Built-in artwork and decoded plugin icons are cached.
 use crate::app::Message;
 use iced::widget::{Column, column, container, image, row, text};
 use iced::{Alignment, Color, Element, Length};
@@ -7,10 +6,10 @@ use oml_design_system::{Palette, metrics as m};
 use std::cell::OnceCell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Art { Loading, Empty, Current, Offline, Search, Package, Calculator }
+pub enum Art { Loading, Empty, Current, Offline, Search, Package }
 
 #[derive(Default)]
-pub struct Artwork { handles: [OnceCell<image::Handle>; 7] }
+pub struct Artwork { handles: [OnceCell<image::Handle>; 6], icons: std::cell::RefCell<std::collections::BTreeMap<String, image::Handle>> }
 
 impl Artwork {
     pub fn get(&self, art: Art, p: Palette) -> image::Handle {
@@ -72,16 +71,9 @@ impl Painter {
     }
 }
 fn draw(art: Art, p: Palette) -> image::Handle {
-    let small = matches!(art, Art::Package | Art::Calculator);
+    let small = art == Art::Package;
     let mut b = if small { Painter::new(88, 88) } else { Painter::new(360, 208) };
-    if art == Art::Calculator {
-        b.rect((44.0,44.0),(35.0,35.0),9.0,p.border);
-        b.rect((44.0,44.0),(33.0,33.0),8.0,p.selection);
-        b.rect((44.0,44.0),(19.0,24.0),5.0,p.accent_bright);
-        b.rect((44.0,44.0),(16.0,21.0),3.0,p.surface);
-        b.rect((44.0,32.0),(12.0,5.0),2.0,p.muted);
-        for y in [45.0,54.0] { for x in [36.0,44.0,52.0] { b.circle(x,y,2.4,p.accent_bright); } }
-    } else if small { b.package(44.0,44.0,p); }
+    if small { b.package(44.0,44.0,p); }
     else {
         b.circle(180.0,104.0,77.0,p.surface);
         b.ring(180.0,104.0,90.0,p.border);
@@ -107,9 +99,16 @@ fn draw(art: Art, p: Palette) -> image::Handle {
     image::Handle::from_rgba(b.width,b.height,b.pixels)
 }
 
-pub fn plugin_icon<'a>(artwork: &Artwork, id: &str, size: u32, p: Palette) -> Element<'a, Message> {
-    let art = if id == "org.onemorelauncher.calculator" { Art::Calculator } else { Art::Package };
-    image(artwork.get(art,p)).width(size).height(size).into()
+pub fn plugin_icon<'a>(artwork: &Artwork, key: &str, bytes: Option<&[u8]>, size: u32, p: Palette) -> Element<'a, Message> {
+    let handle = if let Some(bytes) = bytes {
+        artwork.icons.borrow_mut().entry(key.to_owned()).or_insert_with(||
+            crate::plugin_icon::decode(bytes).unwrap_or_else(|| artwork.get(Art::Package,p))).clone()
+    } else { artwork.get(Art::Package,p) };
+    image(handle).width(size).height(size).into()
+}
+
+impl Artwork {
+    pub fn clear_icons(&mut self) { self.icons.get_mut().clear(); }
 }
 
 pub fn state<'a>(artwork: &Artwork, art: Art, title: &'static str, detail: &'static str, p: Palette) -> Column<'a, Message> {
@@ -139,7 +138,7 @@ mod tests {
     fn artwork_renders_and_reuses_handles_for_each_theme() {
         for theme in [oml_design_system::LauncherTheme::dark().unwrap(), oml_design_system::LauncherTheme::light().unwrap()] {
             let artwork = Artwork::default();
-            for art in [Art::Loading,Art::Empty,Art::Current,Art::Offline,Art::Search,Art::Package,Art::Calculator] {
+            for art in [Art::Loading,Art::Empty,Art::Current,Art::Offline,Art::Search,Art::Package] {
                 let a = artwork.get(art,theme.palette);
                 assert_eq!(a, artwork.get(art,theme.palette));
             }

@@ -12,6 +12,7 @@ pub struct Preview {
     pub source: PathBuf,
     pub manifest: Manifest,
     pub bytes: u64,
+    pub icon: Option<Vec<u8>>,
 }
 
 pub fn inspect(source: &Path) -> io::Result<Preview> {
@@ -25,7 +26,7 @@ pub fn inspect(source: &Path) -> io::Result<Preview> {
     if !binary.is_file() || binary.permissions().mode() & 0o111 == 0 || binary.len() == 0 || binary.len() > MAX_BINARY {
         return Err(invalid("Expected an executable regular file of 1 byte to 64 MiB"));
     }
-    Ok(Preview { source: source.canonicalize()?, manifest, bytes: binary.len() })
+    Ok(Preview { source: source.canonicalize()?, manifest, bytes: binary.len(), icon: crate::plugin_icon::read(&source.join(crate::plugin_icon::NAME)) })
 }
 
 struct Staging(PathBuf);
@@ -33,7 +34,7 @@ impl Drop for Staging { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0)
 
 fn stage(paths: &Paths, expected: &Preview) -> io::Result<Staging> {
     let fresh = inspect(&expected.source)?;
-    if fresh.manifest != expected.manifest || fresh.bytes != expected.bytes { return Err(invalid("Package changed; inspect it again")); }
+    if fresh.manifest != expected.manifest || fresh.bytes != expected.bytes || fresh.icon != expected.icon { return Err(invalid("Package changed; inspect it again")); }
     oml_config::private_directory(&paths.config)?;
     let root = paths.config.join("plugins");
     match fs::create_dir(&root) { Ok(()) => {}, Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}, Err(e) => return Err(e) }
@@ -48,6 +49,7 @@ fn stage(paths: &Paths, expected: &Preview) -> io::Result<Staging> {
     let mut output = OpenOptions::new().write(true).create_new(true).mode(0o700).open(guard.0.join(&fresh.manifest.executable))?;
     let copied = io::copy(&mut input, &mut output)?;
     if copied != fresh.bytes || copied > MAX_BINARY { return Err(invalid("Executable changed during copy")); }
+    if let Some(bytes) = &fresh.icon { crate::plugin_icon::write(&guard.0.join(crate::plugin_icon::NAME), bytes)?; }
     output.sync_all()?;
     drop(output);
     Ok(guard)
@@ -70,7 +72,7 @@ fn known_package(path: &Path, manifest: &Manifest) -> io::Result<()> {
     if &preview.manifest != manifest { return Err(invalid("Package changed; refresh before continuing")); }
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        if entry.file_name() != "plugin.ron" && entry.file_name() != manifest.executable.as_str() {
+        if !entry.file_type()?.is_file() || (entry.file_name() != "plugin.ron" && entry.file_name() != manifest.executable.as_str() && entry.file_name() != crate::plugin_icon::NAME) {
             return Err(invalid("Package contains unexpected files; inspect it manually"));
         }
     }
@@ -177,21 +179,17 @@ fn change(paths: &Paths, expected: &Manifest, change: Change) -> io::Result<()> 
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error),
             };
-            // Refuse to recursively delete unexpected user files.
-            for entry in fs::read_dir(package.directory())? {
-                let entry = entry?;
-                if entry.file_name() != "plugin.ron" && entry.file_name() != expected.executable.as_str() {
-                    return Err(invalid("Package contains unexpected files; inspect it manually"));
-                }
-            }
+            // Refuse to recursively delete unexpected user files or symlinks.
+            known_package(package.directory(), expected)?;
             let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
             let removed = root.join(format!(".removed-{}-{nonce}", std::process::id()));
             if fs::symlink_metadata(&removed).is_ok() { return Err(invalid("Temporary removal directory exists")); }
             approvals.revoke(paths, &expected.id)?;
-            // Atomically remove from discovery before deleting the two known files.
+            // Atomically remove from discovery before deleting the known files.
             fs::rename(package.directory(), &removed)?;
             fs::remove_file(removed.join(&expected.executable))?;
             fs::remove_file(removed.join("plugin.ron"))?;
+            match fs::remove_file(removed.join(crate::plugin_icon::NAME)) { Ok(()) => {}, Err(e) if e.kind() == io::ErrorKind::NotFound => {}, Err(e) => return Err(e) }
             fs::remove_dir(removed)?;
             if has_backup { fs::remove_dir_all(backup)?; }
             Ok(())
@@ -230,6 +228,8 @@ mod tests {
         fs::write(source.join(&manifest.executable), "version one").unwrap();
         fs::set_permissions(source.join(&manifest.executable), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(source.join("plugin.ron"), oml_config::encode(&manifest).unwrap()).unwrap();
+        let first_icon = crate::plugin_icon::test_png(16,16,128);
+        fs::write(source.join(crate::plugin_icon::NAME), &first_icon).unwrap();
         let first = inspect(&source).unwrap();
         install(&paths, &first).unwrap();
         change(&paths, &first.manifest, Change::Enable).unwrap();
@@ -240,11 +240,15 @@ mod tests {
         manifest.version = "0.2.0".into();
         fs::write(source.join("plugin.ron"), oml_config::encode(&manifest).unwrap()).unwrap();
         fs::write(source.join(&manifest.executable), "version two").unwrap();
+        let second_icon = crate::plugin_icon::test_png(16,16,255);
+        fs::write(source.join(crate::plugin_icon::NAME), &second_icon).unwrap();
         let second = inspect(&source).unwrap();
         assert!(swap(&paths, &first.manifest, &second).unwrap());
         let root = paths.config.join("plugins");
         assert_eq!(Package::load(&root, &manifest.id).unwrap().manifest(), &second.manifest);
         assert_eq!(rollback_manifest(&paths, &manifest.id).unwrap(), first.manifest);
+        assert_eq!(fs::read(root.join(&manifest.id).join(crate::plugin_icon::NAME)).unwrap(), second_icon);
+        assert_eq!(fs::read(backup_path(&root,&manifest.id).join(crate::plugin_icon::NAME)).unwrap(), first_icon);
         assert_eq!(oml_plugin_config::load_settings(&paths, &second.manifest).unwrap(), changed);
         // A removed override must not silently disappear during an update.
         manifest.version = "0.3.0".into();
@@ -256,6 +260,7 @@ mod tests {
         change(&paths, &second.manifest, Change::Rollback).unwrap();
         assert_eq!(Package::load(&root, &manifest.id).unwrap().manifest(), &first.manifest);
         assert!(Approvals::load(&paths).unwrap().capabilities(&first.manifest).is_some());
+        assert_eq!(fs::read(root.join(&manifest.id).join(crate::plugin_icon::NAME)).unwrap(),first_icon);
         manifest = first.manifest.clone();
         manifest.version = "0.4.0".into();
         manifest.capabilities.push(oml_plugin_sdk::manifest::Capability::OpenUrl);
@@ -265,6 +270,7 @@ mod tests {
         assert!(Approvals::load(&paths).unwrap().capabilities(&manifest).is_none());
         change(&paths, &third.manifest, Change::Uninstall).unwrap();
         assert!(rollback_manifest(&paths, &manifest.id).is_none());
+        assert!(!root.join(&manifest.id).exists());
     }
 
     #[test]

@@ -112,3 +112,13 @@ not included in this batch. The local package action remains available from Exte
   with no additional renderer feature or package dependency. Calculator has a built-in
   presentation icon; other plugins use the generic package icon until icon metadata
   is defined. The resident launcher and plugin protocol are unchanged.
+
+### Plugin-owned icons
+
+Optional `icon.png` sits beside `plugin.ron` in the source directory and staged
+package. No SDK or manifest field is required, so existing pinned SDK revisions
+continue to work. Use a transparent 128 × 128 PNG (up to 256 × 256 and 32 KiB).
+Manager decodes a bounded PNG and uses generic artwork if it is missing or invalid.
+The catalogue has a 128 KiB total icon budget; additional icons use the fallback.
+The icon is copied into installed packages and follows updates and rollback.
+Existing installed plugins can obtain their icon by updating to a new version.

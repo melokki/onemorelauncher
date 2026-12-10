@@ -75,11 +75,11 @@ pub enum Message {
     MarketplaceRefresh, MarketplaceLoaded(Result<Catalogue, String>),
     MarketplaceSelect(String), MarketplaceCancelReview, MarketplaceInstall(String, bool),
     MarketplaceUpdateAll, MarketplaceConfirmAll,
-    ExtensionSearch(String), ToggleExtensionMenu, ToggleAdvanced, ToggleBuildLogs, DismissNotice(u64, String), Quit,
+    ExtensionSearch(String), ToggleAdvanced, ToggleBuildLogs, DismissNotice(u64, String), DismissCurrentNotice, RequestPluginDefaults, CancelDialog, Quit,
     MarketplaceProgress(u64, String), MarketplaceFinished(Box<Snapshot>, Result<String, String>),
     MarketplaceCancel, MarketplaceClearCache, MarketplaceConfirmClearCache, MarketplaceCancelClearCache,
     PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
-    RequestPluginChange(String, Change), CancelPluginChange, ConfirmPluginChange(String, Change),
+    RequestPluginChange(String, Change), ConfirmPluginChange(String, Change),
     SelectPlugin(String), PluginSetting(String, String, String), PluginTextInput(String, String, String), PluginDefaults, SavePluginSettings, DiscardPluginDraft,
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh,
     Refreshed(Box<Snapshot>), IpcFailed(String),
@@ -116,7 +116,7 @@ pub struct App {
     pub catalogue_error: Option<String>,
     pub building_plugin: Option<String>,
     pub build_logs_open: bool,
-    pub extension_menu_open: bool,
+    pub confirm_plugin_defaults: bool,
     pub advanced_open: bool,
     pub detail_origin: Page,
     pub artwork: crate::components::Artwork,
@@ -157,6 +157,10 @@ pub fn run(page: Page, listener: UnixListener, start_launcher: bool) -> iced::Re
         .subscription(|_: &App| Subscription::batch([
             window::close_events().map(Message::Closed),
             window::close_requests().map(Message::Closed),
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), repeat: false, .. }) => Some(Message::CancelDialog),
+                _ => None,
+            }),
         ]))
         .run()
 }
@@ -190,7 +194,7 @@ impl App {
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
             page, marketplace: marketplace::cached().ok(), marketplace_review: None, marketplace_review_all: false, extension_search: String::new(), marketplace_progress: String::new(),
-            marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, extension_menu_open: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
+            marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, confirm_plugin_defaults: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
             marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
@@ -202,6 +206,27 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let previous = self.notice.clone();
+        let completion = matches!(&message, Message::Saved(..) | Message::MarketplaceFinished(..));
+        let task = self.reduce(message);
+        if completion || previous != self.notice {
+            self.notice_generation = self.notice_generation.wrapping_add(1);
+            Task::batch([task, self.expire_success()])
+        } else { task }
+    }
+
+    fn reduce(&mut self, message: Message) -> Task<Message> {
+        #[cfg(feature = "dev-tools")]
+        if let Message::DeveloperFinished(benchmark,result) = &message {
+            self.developer.finish(*benchmark,result.clone());
+            return Task::none();
+        }
+        // A confirmation must not allow keyboard or pointer activation of underlying controls.
+        if (self.pending_plugin_change.is_some() || self.confirm_plugin_defaults) && !matches!(&message,
+            Message::ConfirmPluginChange(..) | Message::PluginDefaults | Message::CancelDialog |
+            Message::Quit | Message::Closed(_) | Message::Activate(_) | Message::Opened(_) | Message::DismissNotice(..) | Message::DismissCurrentNotice | Message::IpcFailed(_)) {
+            return Task::none();
+        }
         match message {
             #[cfg(feature = "dev-tools")]
             Message::SampleResources if !self.developer.busy => return self.developer.run(false),
@@ -209,9 +234,9 @@ impl App {
             Message::RunBenchmark if !self.developer.busy => return self.developer.run(true),
             #[cfg(feature = "dev-tools")]
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
-            #[cfg(feature = "dev-tools")]
-            Message::DeveloperFinished(benchmark, result) => self.developer.finish(benchmark, result),
-            Message::ToggleExtensionMenu => self.extension_menu_open = !self.extension_menu_open,
+            Message::RequestPluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail && !self.plugin_dirty() => self.confirm_plugin_defaults = true,
+            Message::CancelDialog => { self.pending_plugin_change = None; self.confirm_plugin_defaults = false; }
+            Message::DismissCurrentNotice => self.notice = None,
             Message::ToggleAdvanced => self.advanced_open = !self.advanced_open,
             Message::ToggleBuildLogs => self.build_logs_open = !self.build_logs_open,
             Message::DismissNotice(generation, expected) => {
@@ -241,7 +266,7 @@ impl App {
                 self.marketplace_loading = false;
                 self.building_plugin = None;
                 match result {
-                    Ok(catalogue) => { self.marketplace = Some(catalogue); self.catalogue_error = None; }
+                    Ok(catalogue) => { self.artwork.clear_icons(); self.marketplace = Some(catalogue); self.catalogue_error = None; }
                     Err(error) if was_loading => self.catalogue_error = Some(error),
                     Err(error) => { self.notice = Some(Err(error)); self.refreshing = true; if self.close_pending { return iced::exit(); } return refresh(); },
                 }
@@ -321,7 +346,7 @@ impl App {
                 self.notice = Some(result.map(|notice| compact_build_notice(&notice)));
                 self.install_snapshot(*snapshot);
                 if self.close_pending { return iced::exit(); }
-                return self.expire_success();
+                return Task::none();
             }
             Message::MarketplaceCancel => {
                 if let Some(cancel) = &self.marketplace_cancel { cancel.store(true, Ordering::Release); }
@@ -368,8 +393,8 @@ impl App {
             }
             Message::RequestPluginChange(id, change) if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.selected_plugin.as_ref() == Some(&id) => {
                 self.pending_plugin_change = Some((id, change));
+                self.confirm_plugin_defaults = false;
             }
-            Message::CancelPluginChange => self.pending_plugin_change = None,
             Message::ConfirmPluginChange(id, change) if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.selected_plugin.as_ref() == Some(&id) && self.pending_plugin_change.as_ref() == Some(&(id.clone(), change)) => {
                 let Some(manifest) = self.plugin_entry().and_then(|entry| entry.manifest.as_ref().ok()).cloned() else { return Task::none(); };
                 self.pending_plugin_change = None;
@@ -385,7 +410,6 @@ impl App {
                 self.selected_plugin = Some(id);
                 self.page = Page::PluginDetail;
                 self.reset_plugin_draft();
-                self.notice = None;
                 return reset_scroll();
             }
             Message::PluginSetting(plugin, id, value) if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.selected_plugin.as_ref() == Some(&plugin) => {
@@ -397,7 +421,8 @@ impl App {
                 if let Some(current) = self.plugin_draft.get_mut(&id) { *current = value; }
             }
             Message::DiscardPluginDraft if !self.saving && !self.refreshing => self.reset_plugin_draft(),
-            Message::PluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail => {
+            Message::PluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.confirm_plugin_defaults => {
+                self.confirm_plugin_defaults = false;
                 if let Some(entry) = self.plugin_entry() && let Ok(manifest) = &entry.manifest {
                     let defaults = manifest.settings.iter().map(|field| (field.id.clone(), field.default.clone())).collect();
                     self.plugin_draft = crate::plugin_settings::draft(&defaults);
@@ -410,10 +435,11 @@ impl App {
             Message::Navigate(page) => {
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
                 if self.page == Page::PluginDetail && page != Page::PluginDetail { self.reset_plugin_draft(); }
-                self.marketplace_review = None; self.marketplace_review_all = false; self.marketplace_clear_confirm = false; self.extension_menu_open = false; self.page = page; self.confirm_reset = false; self.pending_plugin_change = None;
+                self.marketplace_review = None; self.marketplace_review_all = false; self.marketplace_clear_confirm = false; self.confirm_plugin_defaults = false; self.page = page; self.confirm_reset = false; self.pending_plugin_change = None;
                 return Task::batch([reset_scroll(), self.maybe_refresh_catalogue()]);
             }
             Message::Activate(page) => {
+                self.confirm_plugin_defaults = false;
                 if self.page.area() != Area::Extensions && page.area() == Area::Extensions { self.marketplace_auto_attempted = false; }
                 if self.page == Page::PluginDetail && page != Page::PluginDetail { self.reset_plugin_draft(); }
                 self.marketplace_review_all = false;
@@ -426,7 +452,7 @@ impl App {
                 return Task::batch([window::minimize(self.id, false), window::gain_focus(self.id), reset_scroll(), self.maybe_refresh_catalogue()]);
             }
             Message::Opened(id) if id == self.id => return window::gain_focus(id),
-            Message::Quit => return self.update(Message::Closed(self.id)),
+            Message::Quit => return self.reduce(Message::Closed(self.id)),
             Message::Closed(id) if id == self.id => {
                 if self.saving {
                     self.close_pending = true;
@@ -498,12 +524,12 @@ impl App {
                 // Settings already have a stable inline saved indicator. Avoid a new
                 // toast/timer for each click of a numeric stepper.
                 self.notice = match result {
-                    Ok(message) if message == "Plugin settings saved. Applied on its next query." => None,
+                    Ok(message) if message == "Plugin settings saved. Applied on its next query." || message == "Launcher is responding. Try your activation shortcut." => None,
                     other => Some(other),
                 };
                 self.install_snapshot(*snapshot);
                 if self.close_pending { return iced::exit(); }
-                return Task::batch([if self.page == Page::PluginDetail { self.expire_success() } else { Task::none() }, self.maybe_refresh_catalogue()]);
+                return self.maybe_refresh_catalogue();
             }
             _ => {}
         }
@@ -522,7 +548,7 @@ impl App {
     fn maybe_refresh_catalogue(&mut self) -> Task<Message> {
         if self.page.area() == Area::Extensions && !self.saving && !self.refreshing && !self.marketplace_auto_attempted
             && !self.marketplace.as_ref().is_some_and(Catalogue::fresh) {
-            return self.update(Message::MarketplaceRefresh);
+            return self.reduce(Message::MarketplaceRefresh);
         }
         Task::none()
     }
@@ -549,6 +575,7 @@ impl App {
             self.shortcut_input = prefs.shortcuts.toggle_launcher.clone();
             self.theme_input = prefs.appearance.theme.clone();
         }
+        self.artwork.clear_icons();
         self.snapshot = snapshot;
         self.pending_plugin_change = None;
         self.reset_plugin_draft();
@@ -581,15 +608,12 @@ impl App {
 
     fn expire_success(&mut self) -> Task<Message> {
         let Some(Ok(message)) = &self.notice else { return Task::none(); };
-        // Warnings about partial success must stay visible until the user acts.
-        let lower = message.to_lowercase();
-        if lower.contains("failed") || lower.contains("could not") || lower.contains("approval") || lower.contains("disabled") || lower.contains("approve") || lower.contains("not confirmed") { return Task::none(); }
-        self.notice_generation = self.notice_generation.wrapping_add(1);
+        if !transient_notice(message) { return Task::none(); }
         let generation = self.notice_generation;
         let expected = message.clone();
         let (send, receive) = oneshot::channel();
         if std::thread::Builder::new().name("oml-notice".into()).spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_secs(4));
             let _ = send.send(());
         }).is_err() { return Task::none(); }
         Task::perform(async move { let _ = receive.await; }, move |()| Message::DismissNotice(generation, expected.clone()))
@@ -617,6 +641,13 @@ fn reset_scroll() -> Task<Message> {
 
 fn palette_key(p: oml_design_system::Palette) -> [iced::Color; 8] {
     [p.background, p.surface, p.selection, p.border, p.accent_bright, p.muted, p.success, p.warning]
+}
+
+/// Keep partial-success and authorization warnings visible. Deliberate disablement
+/// is a normal result, unlike an update which requires fresh approval.
+pub(crate) fn transient_notice(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    !["failed", "could not", "approval", "approve", "not confirmed", "uncertain", "check activation", "dismiss an existing plugin", "subject to desktop permissions"].iter().any(|needle| lower.contains(*needle))
 }
 
 fn compact_build_notice(notice: &str) -> String {
@@ -716,6 +747,11 @@ fn read_snapshot() -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ordinary_notices_expire_on_every_completion_page() {
+        for message in ["Plugin removed. Settings retained.", "Calculator installed and enabled.", "Calculator updated to 0.1.1."] { assert!(transient_notice(message)); }
+        for message in ["Automatic enable failed: permission denied", "Disabled; enable to approve capabilities.", "Source provenance could not be saved."] { assert!(!transient_notice(message)); }
+    }
     #[test]
     fn build_notices_hide_metrics_but_keep_warnings() {
         assert_eq!(super::compact_build_notice("Calculator updated to 0.1.1. Previous package retained. Enabled. Build and staging: 4.32s · 695904 bytes."), "Calculator updated to 0.1.1.");

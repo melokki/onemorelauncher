@@ -2166,11 +2166,13 @@ name = "one-more-launcher-manager"
 version = "0.1.0"
 dependencies = [
  "iced",
+ "image",
  "oml-config",
  "oml-design-system",
  "oml-ipc",
  "oml-plugin-config",
  "oml-plugin-sdk",
+ "semver",
  "serde",
  "serde_json",
 ]

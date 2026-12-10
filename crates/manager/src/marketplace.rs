@@ -42,6 +42,8 @@ pub struct Offer {
     pub manifest: Manifest,
     pub package: String,
     manifest_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Vec<u8>>,
 }
 #[derive(Debug)]
 struct Checkout(PathBuf);
@@ -85,12 +87,17 @@ pub fn cached() -> io::Result<Catalogue> {
 }
 
 fn decode_cached(raw: &str) -> io::Result<Catalogue> {
-    let cache: CachedCatalogue = oml_config::decode(raw)?;
+    let mut cache: CachedCatalogue = oml_config::decode(raw)?;
     if !valid_revision(&cache.revision) || !valid_revision(&cache.core_revision) || cache.offers.len() > 128 {
         return Err(invalid("Invalid cached catalogue"));
     }
     let mut ids = HashSet::new();
-    for offer in &cache.offers {
+    let mut icon_budget = 128 * 1024;
+    for offer in &mut cache.offers {
+        if let Some(bytes) = &offer.icon {
+            if bytes.len() > icon_budget || crate::plugin_icon::decode(bytes).is_none() { offer.icon = None; }
+            else { icon_budget -= bytes.len(); }
+        }
         offer.manifest.validate().map_err(io::Error::other)?;
         if !ids.insert(&offer.manifest.id) || !valid_id(&offer.package) || offer.package.contains('.')
             || !offer.manifest_path.to_str().is_some_and(safe_relative) {
@@ -141,6 +148,7 @@ fn read_registry(root: &Path) -> io::Result<(String, Vec<Offer>)> {
     }
     let mut seen = HashSet::new();
     let mut offers = Vec::new();
+    let mut icon_budget = 128 * 1024;
     for spec in registry.plugins {
         if !valid_id(&spec.id) || !seen.insert(spec.id.clone()) || !valid_id(&spec.cargo_package) || spec.cargo_package.contains('.')
             || !safe_relative(&spec.manifest) || !spec.manifest.starts_with("plugins/") || !spec.manifest.ends_with("/plugin.ron") {
@@ -151,7 +159,10 @@ fn read_registry(root: &Path) -> io::Result<(String, Vec<Offer>)> {
         if manifest.id != spec.id || manifest.version != spec.version || manifest.protocol != spec.protocol {
             return Err(invalid("Registry and plugin manifest disagree"));
         }
-        offers.push(Offer { manifest, package: spec.cargo_package, manifest_path });
+        let icon = manifest_path.parent().and_then(|dir| regular_under(root, &dir.join(crate::plugin_icon::NAME)).ok())
+            .and_then(|path| crate::plugin_icon::read(&path)).filter(|bytes| bytes.len() <= icon_budget);
+        if let Some(bytes) = &icon { icon_budget -= bytes.len(); }
+        offers.push(Offer { manifest, package: spec.cargo_package, manifest_path, icon });
     }
     Ok((registry.core_revision, offers))
 }
@@ -296,6 +307,9 @@ pub fn build_install(catalogue: &Catalogue, id: &str, expected: Option<&Manifest
     checkout(&core, &catalogue.core_revision, work, cancel, &mut progress)?;
     let manifest = Manifest::from_reader(File::open(regular_under(&source, &offer.manifest_path)?)?).map_err(io::Error::other)?;
     if manifest != offer.manifest { return Err(invalid("Plugin manifest changed; refresh the catalogue")); }
+    let source_icon = offer.manifest_path.parent().and_then(|dir| regular_under(&source, &dir.join(crate::plugin_icon::NAME)).ok())
+        .and_then(|path| crate::plugin_icon::read(&path));
+    if offer.icon.is_some() && offer.icon != source_icon { return Err(invalid("Plugin icon changed; refresh the catalogue")); }
     regular_under(&source, Path::new("Cargo.lock"))?;
     if revision_at(&source, work, cancel, &mut progress)? != catalogue.revision {
         return Err(invalid("Plugin source revision changed; refresh the catalogue"));
@@ -331,6 +345,7 @@ pub fn build_install(catalogue: &Catalogue, id: &str, expected: Option<&Manifest
     if fs::metadata(&binary)?.len() > 64 * 1024 * 1024 { return Err(invalid("Built executable exceeds the package size limit")); }
     fs::copy(binary, staging.join(&manifest.executable))?;
     fs::copy(regular_under(&source, &offer.manifest_path)?, staging.join("plugin.ron"))?;
+    if let Some(bytes) = &source_icon { crate::plugin_icon::write(&staging.join(crate::plugin_icon::NAME),bytes)?; }
     let preview = local_plugins::inspect(&staging)?;
     if preview.manifest != offer.manifest { return Err(invalid("Built manifest does not match reviewed offer")); }
     cancelled(cancel)?;
@@ -429,7 +444,10 @@ mod tests {
         let path = temp.0.join("registry/sources.json");
         let mut registry = serde_json::json!({"schema_version": 1, "kind": "source-catalogue", "core_revision": "a".repeat(64), "plugins": [{"id": "org.example.test", "version": "0.1.0", "protocol": 1, "cargo_package": "peer", "manifest": "plugins/test/plugin.ron"}]});
         fs::write(&path, registry.to_string()).unwrap();
+        let icon = crate::plugin_icon::test_png(16,16,255);
+        fs::write(temp.0.join("plugins/test/icon.png"), &icon).unwrap();
         let (core_revision, offers) = read_registry(&temp.0).unwrap();
+        assert_eq!(offers[0].icon.as_ref(),Some(&icon));
         assert_eq!(offers[0].manifest.id, "org.example.test");
         let cache = CachedCatalogue { revision: "a".repeat(64), core_revision, fetched_at: now(), offers };
         let decoded = decode_cached(&oml_config::encode(&cache).unwrap()).unwrap();

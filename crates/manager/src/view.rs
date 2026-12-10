@@ -2,7 +2,7 @@
 use crate::app::{App, Area, Connection, Message, Page};
 use crate::components::{self, Art};
 use crate::preferences::Edit;
-use iced::widget::{Column, button, column, container, row, scrollable, text, text_input, toggler, pick_list};
+use iced::widget::{Column, button, column, container, row, scrollable, text, text_input, toggler, pick_list, stack, opaque, bottom_right, center};
 use iced::{Alignment, Element, Length, window};
 use oml_design_system::{Palette, metrics as m};
 
@@ -36,32 +36,12 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
     if let Some(error) = &app.ipc_error {
         content = content.push(text(format!("Manager activation unavailable: {error}")).size(m::BODY).color(p.danger));
     }
-    if area != Area::Extensions && let Some(result) = &app.notice {
-        let (message, color) = match result {
-            Ok(message) => (message, p.success),
-            Err(message) => (message, p.danger),
-        };
-        content = content.push(container(row![text(if result.is_ok() { "✓" } else { "!" }).size(16).color(color),
-            text(message.as_str()).size(m::BODY).color(color).width(Length::Fill)].spacing(8).align_y(Alignment::Center))
-            .padding([9,12]).width(Length::Fill).style(move |_| p.surface_panel()));
-    }
     if !matches!(app.page, Page::Discover | Page::Installed | Page::ExtensionUpdates) && app.marketplace_cancel.is_some() {
         content = content.push(description("Marketplace operation running.", p))
             .push(action("View progress", Message::Navigate(Page::Discover), true, p))
             .push(action("Cancel marketplace operation", Message::MarketplaceCancel, true, p));
     }
     content = content.push(page_content(app, p));
-    if area == Area::Extensions && let Some(result) = &app.notice {
-        let (message,color) = match result { Ok(message) => (message,p.success), Err(message) => (message,p.danger) };
-        let summary = if result.is_err() && message.lines().count() > 1 { "Operation failed. Expand details to inspect the error." } else { message.lines().next().unwrap_or_default() };
-        let mut notice = column![row![text(if result.is_ok() { "✓" } else { "!" }).color(color),
-            text(summary).size(m::BODY).color(color).width(Length::Fill)].spacing(8).align_y(Alignment::Center)].spacing(6);
-        if message.lines().count() > 1 {
-            notice = notice.push(action(if app.build_logs_open { "Hide details" } else { "Details" },Message::ToggleBuildLogs,true,p));
-            if app.build_logs_open { notice = notice.push(scrollable(text(message.as_str()).size(m::CAPTION).color(p.muted)).height(100)); }
-        }
-        content = content.push(container(notice).padding([9,12]).width(Length::Fill).style(move |_| p.surface_panel()));
-    }
     let content = scrollable(content.padding(m::LARGE)).id(iced::widget::Id::new(crate::app::CONTENT_SCROLL)).height(Length::Fill).width(Length::Fill);
     let status_color = match &app.snapshot.connection {
         Connection::Connected => p.success,
@@ -72,14 +52,70 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         text("●").size(10).color(status_color),
         text(app.snapshot.connection.label()).size(m::CAPTION).color(p.muted),
         text("").width(Length::Fill),
-        button(text(if app.marketplace_loading { "Checking catalogue…" } else if app.marketplace_cancel.is_some() { "Building extension…" } else if app.saving { "Saving…" } else if app.refreshing { "Refreshing…" } else { "Refresh" }).size(m::CAPTION))
+        button(text(if app.marketplace_loading { "Checking catalogue…" } else if app.marketplace_cancel.is_some() { "Building extension…" } else if app.saving { "Saving…" } else if app.refreshing { "Refreshing…" } else { "Reconnect" }).size(m::CAPTION))
             .padding([5, 9]).style(move |_, status| p.result(false, status))
             .on_press_maybe((!app.refreshing && !app.saving).then_some(Message::Refresh)),
         text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(m::CAPTION).color(p.muted),
     ].spacing(m::SMALL).align_y(Alignment::Center).padding([6, 20]);
     let body: Element<'_, Message> = if area == Area::Extensions { content.into() } else { row![sidebar, content].height(Length::Fill).into() };
     let layout = column![header, divider(p), body, divider(p), footer].height(Length::Fill).width(Length::Fill);
-    container(layout).height(Length::Fill).width(Length::Fill).style(move |_| p.panel()).into()
+    let base: Element<'_, Message> = container(layout).height(Length::Fill).width(Length::Fill).style(move |_| p.panel()).into();
+    let mut layers = stack([base]);
+    if let Some(result) = &app.notice { layers = layers.push(notice_overlay(result,p)); }
+    if let Some(dialog) = plugin_dialog(app,p) { layers = layers.push(dialog); }
+    layers.into()
+}
+
+fn notice_overlay(result: &Result<String,String>, p: Palette) -> Element<'_, Message> {
+    let (message, symbol, color) = match result {
+        Ok(message) if crate::app::transient_notice(message) => (message,"✓",p.success),
+        Ok(message) => (message,"!",p.warning),
+        Err(message) => (message,"!",p.danger),
+    };
+    let body = column![row![text(symbol).size(18).color(color),
+        scrollable(text(message.as_str()).size(m::BODY).color(p.foreground)).height(Length::Shrink).width(Length::Fill),
+        action("×",Message::DismissCurrentNotice,true,p)].spacing(8).align_y(Alignment::Center)].width(Length::Fill);
+    bottom_right(opaque(container(body).width(360).max_height(160).padding([8,12]).style(move |_| p.surface_panel())))
+        .padding(iced::Padding { top: 0.0, right: 20.0, bottom: 48.0, left: 20.0 }).into()
+}
+
+fn plugin_dialog(app: &App, p: Palette) -> Option<Element<'_, Message>> {
+    use crate::local_plugins::Change;
+    if app.page != Page::PluginDetail { return None; }
+    let entry = app.plugin_entry()?;
+    let manifest = entry.manifest.as_ref().ok()?;
+    let (title, warning, label, confirm, danger) = if app.confirm_plugin_defaults {
+        ("Restore defaults?", "Reset this extension's preferences to their default values.", "Restore defaults", Message::PluginDefaults, false)
+    } else {
+        let (id, change) = app.pending_plugin_change.as_ref()?;
+        if id != &entry.id { return None; }
+        let (title, warning, label, danger) = match change {
+            Change::Enable => ("Enable extension?", "Native code runs with your user permissions. Review requested host permissions below.", "Enable", false),
+            Change::Disable => ("Disable extension?", "New queries and host actions will be blocked. Dismiss an active plugin view to cancel its work.", "Disable", false),
+            Change::Uninstall => ("Uninstall extension?", "Remove the extension and its rollback package? Your preferences will be retained.", "Uninstall", true),
+            Change::Rollback => ("Restore previous version?", "Current settings must be compatible. Additional permissions require approval.", "Rollback", false),
+        };
+        (title, warning, label, Message::ConfirmPluginChange(id.clone(),*change), danger)
+    };
+    let mut details = column![text(title).size(20).color(p.foreground), text(manifest.name.as_str()).size(m::BODY).color(p.accent_bright), description(warning,p)].spacing(12);
+    if matches!(app.pending_plugin_change.as_ref(), Some((_,Change::Enable))) {
+        details = details.push(text(components::permissions(&manifest.capabilities)).size(m::CAPTION).color(p.muted));
+    }
+    let confirm_button = button(text(label).size(m::BODY).color(if danger { p.danger } else { p.accent_bright })).padding([8,12])
+        .style(move |_, status| p.result(true,status)).on_press(confirm);
+    details = details.push(row![text("").width(Length::Fill),action("Cancel",Message::CancelDialog,true,p),confirm_button].spacing(8).align_y(Alignment::Center));
+    let panel = opaque(container(details).width(420).padding(20).style(move |_| p.surface_panel()));
+    let scrim = iced::widget::mouse_area(container(text("")).width(Length::Fill).height(Length::Fill)
+        .style(|_| iced::widget::container::Style::default().background(iced::Color::from_rgba(0.0,0.0,0.0,0.40))))
+        .on_press(Message::CancelDialog);
+    Some(stack([Element::from(scrim),center(panel).into()]).width(Length::Fill).height(Length::Fill).into())
+}
+
+/// Iced's pick-list popup provides an anchored, non-layout-changing menu. Its
+/// menu is as wide as the trigger, so use a readable More actions control.
+fn more_actions<'a>(options: Vec<&'static str>, selected: impl Fn(&'static str) -> Message + 'a, enabled: bool, p: Palette) -> Element<'a, Message> {
+    if !enabled || options.is_empty() { return text("··· Actions").size(m::BODY).color(p.muted).into(); }
+    pick_list(options, None::<&'static str>, selected).placeholder("··· Actions").width(176).padding(7).text_size(m::BODY).into()
 }
 
 fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
@@ -196,7 +232,7 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
     let updates = app.update_count();
     let toolbar = row![text("Extensions").size(24).color(p.foreground).width(Length::Fill),
         action(if app.marketplace_loading { "Checking…" } else { "↻ Refresh" }, Message::MarketplaceRefresh, idle, p),
-        action("···", Message::ToggleExtensionMenu, idle, p)].spacing(4).align_y(Alignment::Center);
+        more_actions(vec!["Install local package…","Storage & caches"], |value| Message::Navigate(if value == "Storage & caches" { Page::Storage } else { Page::Installation }), idle,p)].spacing(4).align_y(Alignment::Center);
     let tabs = row![nav("All", app.page == Page::Discover, Message::Navigate(Page::Discover), p),
         nav("Installed", app.page == Page::Installed, Message::Navigate(Page::Installed), p),
         nav("Updates", app.page == Page::ExtensionUpdates, Message::Navigate(Page::ExtensionUpdates), p),
@@ -205,10 +241,6 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
         if updates > 0 && app.page == Page::ExtensionUpdates { action("Update all…", Message::MarketplaceUpdateAll, idle, p) } else { text("").into() }]
         .align_y(Alignment::Center).spacing(4);
     let mut content = column![toolbar];
-    if app.extension_menu_open {
-        content = content.push(container(row![action("Install local package…", Message::Navigate(Page::Installation), idle, p),
-            action("Storage & caches", Message::Navigate(Page::Storage), idle, p)].spacing(8)).padding(4).style(move |_| p.surface_panel()));
-    }
     content = content.push(text_input("Search extensions…", &app.extension_search).on_input(Message::ExtensionSearch).padding(8).style(move |_, status| p.input(status)))
         .push(tabs).push(divider(p));
     if app.refreshing && app.snapshot.plugins.is_err() {
@@ -250,10 +282,13 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
             Some(Ok(true)) => "Enabled", Some(Ok(false)) => "Disabled", Some(Err(_)) => "Unavailable", None => "Not installed",
         };
         let metadata = row![text(version).size(m::CAPTION).color(if update { p.accent_bright } else { p.muted }),
-            text(format!("· {status} · {}", if offered.is_some() { "In official catalogue" } else { "Local" })).size(m::CAPTION).color(p.muted)].spacing(5);
-        let labels = row![components::plugin_icon(&app.artwork, id, 44, p),
+            text(format!("· {status} · {}", if offered.is_some() { "Official" } else { "Local" })).size(m::CAPTION).color(p.muted)].spacing(5);
+        let icon = match entry { Some(e) => e.icon.as_deref(), None => offer.and_then(|o| o.icon.as_deref()) };
+        let icon_key = format!("{}:{id}", if entry.is_some() { "installed" } else { "catalogue" });
+        let mut labels = row![components::plugin_icon(&app.artwork, &icon_key, icon, 44, p),
             column![text(name).size(16).color(p.foreground), text(details).size(m::CAPTION).color(p.muted), metadata].spacing(3).width(Length::Fill)]
             .spacing(10).align_y(Alignment::Center).width(Length::Fill);
+        if entry.is_some() && !building { labels = labels.push(text("›").size(17).color(p.muted)); }
         let left: Element<'_, Message> = if entry.is_some() {
             button(labels).padding(4).width(Length::Fill).style(move |_, status| p.result(false, status))
                 .on_press_maybe(idle.then(|| Message::SelectPlugin(id.into()))).into()
@@ -263,7 +298,6 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
             line = line.push(action("Cancel", Message::MarketplaceCancel, app.marketplace_cancel.as_ref().is_some_and(|c| !c.load(std::sync::atomic::Ordering::Acquire)), p));
         } else if update { line = line.push(extension_action("Update", Message::MarketplaceSelect(id.into()), idle, p)); }
         else if entry.is_none() { line = line.push(extension_action("Install", Message::MarketplaceSelect(id.into()), idle, p)); }
-        if entry.is_some() && !building { line = line.push(action("›", Message::SelectPlugin(id.into()), idle, p)); }
         content = content.push(line);
         if building { build_visible = true; content = content.push(build_progress(app, p, false)); }
         if app.marketplace_review.as_deref() == Some(id) && let Some(manifest) = offered {
@@ -305,7 +339,7 @@ fn marketplace(app: &App, p: Palette) -> Column<'_, Message> {
 
 fn build_progress(app: &App, p: Palette, cancel: bool) -> Element<'_, Message> {
     let phase = app.marketplace_progress.lines().next().unwrap_or("Preparing build…");
-    let phase = if phase.is_empty() { "Preparing build…" } else { phase };
+    let phase = if phase.is_empty() { "Preparing build…" } else if phase.starts_with("Compiling selected plugin") { "Building extension…" } else { phase };
     let mut heading = row![text("↻").size(17).color(p.accent_bright), text(phase).size(m::BODY).color(p.foreground).width(Length::Fill),
         action(if app.build_logs_open { "Hide details" } else { "Details" }, Message::ToggleBuildLogs, true, p)].spacing(6).align_y(Alignment::Center);
     if cancel { heading = heading.push(action("Cancel", Message::MarketplaceCancel, app.marketplace_cancel.as_ref().is_some_and(|c| !c.load(std::sync::atomic::Ordering::Acquire)), p)); }
@@ -348,19 +382,26 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     let enabled = matches!(&entry.enabled, Ok(true));
     let mut toggle = toggler(enabled);
     if discrete && entry.enabled.is_ok() { let id = entry.id.clone(); toggle = toggle.on_toggle(move |value| Message::RequestPluginChange(id.clone(), if value { Change::Enable } else { Change::Disable })); }
-    content = content.push(row![components::plugin_icon(&app.artwork,&entry.id,58,p),
+    let mut actions = Vec::new();
+    if entry.values.as_ref().is_ok_and(|values| manifest.settings.iter().any(|field| values.get(&field.id) != Some(&field.default))) { actions.push("Restore defaults…"); }
+    if entry.rollback.is_some() { actions.push("Rollback…"); }
+    if entry.enabled.is_ok() { actions.push("Uninstall…"); }
+    let plugin_id = entry.id.clone();
+    let menu = more_actions(actions, move |choice| match choice {
+        "Restore defaults…" => Message::RequestPluginDefaults,
+        "Rollback…" => Message::RequestPluginChange(plugin_id.clone(),Change::Rollback),
+        _ => Message::RequestPluginChange(plugin_id.clone(),Change::Uninstall),
+    }, discrete,p);
+    let icon = entry.icon.as_deref();
+    let key = format!("installed:{}",entry.id);
+    content = content.push(row![components::plugin_icon(&app.artwork,&key,icon,58,p),
         column![text(manifest.name.as_str()).size(24).color(p.foreground), text(format!("{} · v{}", manifest.publisher, manifest.version)).size(m::CAPTION).color(p.muted),
             text(if enabled { "Enabled" } else { "Disabled" }).size(m::CAPTION).color(if enabled { p.success } else { p.muted })].spacing(3).width(Length::Fill),
-        toggle, action("···", Message::ToggleAdvanced, true, p)].spacing(10).align_y(Alignment::Center));
+        toggle, menu].spacing(10).align_y(Alignment::Center));
     content = content.push(description(manifest.description.as_str(), p));
     if app.updates().iter().any(|old| old.id == entry.id) { content = content.push(action("Update available…", Message::MarketplaceSelect(entry.id.clone()), discrete, p)); }
     if let Err(error) = &entry.enabled { content = content.push(text(error.as_str()).color(p.danger)); }
-    if let Some((id, change)) = app.pending_plugin_change.as_ref().filter(|(id, change)| id == &entry.id && matches!(change, Change::Enable | Change::Disable)) {
-        let warning = if *change == Change::Enable { "Allow native execution with your user permissions and the listed host permissions?" } else { "Disable this extension? Dismiss an active plugin view to cancel its work." };
-        content = content.push(container(column![description(warning,p), text(components::permissions(&manifest.capabilities)).size(m::CAPTION).color(p.muted),
-            row![action("Cancel",Message::CancelPluginChange,editable,p),extension_action("Confirm",Message::ConfirmPluginChange(id.clone(),*change),editable,p)].spacing(8)].spacing(6)).padding(10).width(Length::Fill).style(move |_| p.surface_panel()));
-    }
-    if let Ok(values) = &entry.values {
+    if entry.values.is_ok() {
         if !manifest.settings.is_empty() {
             let mut preferences = column![].spacing(10);
             for (index,field) in manifest.settings.iter().enumerate() {
@@ -385,7 +426,7 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                         let mut choices = row![].spacing(2);
                         for option in options {
                             let selected = option == raw;
-                            choices = choices.push(button(text(option.as_str()).size(m::BODY)).padding([7,9]).style(move |_,status| p.result(selected,status))
+                            choices = choices.push(button(text(display_option(option)).size(m::BODY)).padding([7,9]).style(move |_,status| p.result(selected,status))
                                 .on_press_maybe((discrete && !selected).then(|| setting(option.clone()))));
                         }
                         choices.into()
@@ -393,8 +434,8 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                     Kind::Select { options } => {
                         if discrete {
                             let id = field.id.clone(); let plugin = entry.id.clone();
-                            pick_list(options.as_slice(), Some(raw.to_owned()), move |value| Message::PluginSetting(plugin.clone(),id.clone(),value)).width(156).padding(6).into()
-                        } else { text(raw).size(m::BODY).color(p.muted).into() }
+                            pick_list(options.iter().cloned().map(Choice).collect::<Vec<_>>(), Some(Choice(raw.to_owned())), move |value: Choice| Message::PluginSetting(plugin.clone(),id.clone(),value.0)).width(156).padding(6).into()
+                        } else { text(display_option(raw)).size(m::BODY).color(p.muted).into() }
                     }
                     Kind::Text { .. } | Kind::Integer { .. } => {
                         let mut input = text_input("Value",raw).width(180).padding(7).style(move |_,status| p.input(status));
@@ -407,8 +448,7 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
             }
             content = content.push(text("Preferences").size(16).color(p.foreground))
                 .push(container(preferences).padding(12).width(Length::Fill).style(move |_| p.surface_panel()));
-            let defaults = manifest.settings.iter().all(|field| values.get(&field.id) == Some(&field.default));
-            let mut tools = row![action("Restore defaults", Message::PluginDefaults, discrete && !defaults, p), text("").width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+            let mut tools = row![text("").width(Length::Fill)].spacing(6).align_y(Alignment::Center);
             if dirty && !app.saving {
                 tools = tools.push(action("Discard", Message::DiscardPluginDraft, editable, p)).push(extension_action("Apply",Message::SavePluginSettings,editable,p));
             } else { tools = tools.push(text(if app.saving { "Saving…" } else if matches!(&app.notice,Some(Err(_))) { "Review save error" } else { "Saved automatically" }).size(m::CAPTION).color(p.muted)); }
@@ -420,19 +460,25 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
     }
     content = content.push(divider(p)).push(action(if app.advanced_open { "⌄ Advanced information" } else { "› Advanced information" }, Message::ToggleAdvanced,true,p));
     if app.advanced_open {
-        content = content.push(text(format!("Permissions: {}",components::permissions(&manifest.capabilities))).size(m::CAPTION).color(p.muted));
         let lifecycle = match manifest.lifecycle { oml_plugin_sdk::manifest::Lifecycle::OnDemand => "On demand", oml_plugin_sdk::manifest::Lifecycle::Session => "Session", oml_plugin_sdk::manifest::Lifecycle::Background => "Background" };
-        content = content.push(text(format!("Lifecycle: {lifecycle}")).size(m::CAPTION).color(p.muted));
-        if let Some(previous) = &entry.rollback {
-            content = content.push(row![text(format!("Previous version: {}",previous.version)).size(m::CAPTION).color(p.muted).width(Length::Fill),action("Rollback…", Message::RequestPluginChange(entry.id.clone(),Change::Rollback),discrete && entry.enabled.is_ok(),p)].align_y(Alignment::Center));
-        }
-        content = content.push(action("Uninstall…", Message::RequestPluginChange(entry.id.clone(),Change::Uninstall),discrete && entry.enabled.is_ok(),p));
-    }
-    if let Some((id, change)) = app.pending_plugin_change.as_ref().filter(|(id, change)| id == &entry.id && matches!(change, Change::Uninstall | Change::Rollback)) {
-        let warning = if *change == Change::Rollback { "Restore the previous executable? Current settings must be compatible. Additional permissions require approval." } else { "Remove this extension and its rollback package? Settings are retained." };
-        content = content.push(description(warning,p)).push(row![action("Cancel",Message::CancelPluginChange,editable,p),extension_action("Confirm",Message::ConfirmPluginChange(id.clone(),*change),editable,p)].spacing(8));
+        let mut info = column![info_row("Permissions", components::permissions(&manifest.capabilities),p), info_row("Lifecycle",lifecycle,p)].spacing(8);
+        if let Some(previous) = &entry.rollback { info = info.push(info_row("Previous version",previous.version.clone(),p)); }
+        content = content.push(container(info).padding(12).width(Length::Fill).style(move |_| p.surface_panel()));
     }
     content
+}
+
+#[derive(Clone,PartialEq,Eq)]
+struct Choice(String);
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&display_option(&self.0)) }
+}
+fn display_option(value: &str) -> String {
+    let mut chars = value.chars();
+    chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+fn info_row<'a>(label: &'static str, value: impl Into<String>, p: Palette) -> Element<'a,Message> {
+    row![text(label).size(m::CAPTION).color(p.muted).width(Length::Fill),text(value.into()).size(m::BODY).color(p.foreground)].spacing(10).align_y(Alignment::Center).into()
 }
 
 fn login_controls(app: &App, p: Palette) -> Element<'_, Message> {
