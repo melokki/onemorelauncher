@@ -20,6 +20,12 @@ pub struct ListPresentation {
     /// A non-searchable status screen with at most one explicit action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<StatusKind>,
+    /// Optional initial selection, scoped to this result batch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_result: Option<String>,
+    /// Results whose default activation opens host-rendered preview details.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details_on_activate: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +174,17 @@ impl ListPresentation {
             return Err("presentation groups must cover every result");
         }
         let ids: HashSet<_> = items.iter().map(|item| item.id.as_str()).collect();
+        if self.preferred_result.as_deref().is_some_and(|id| !ids.contains(id))
+            || (self.status.is_some() && (self.preferred_result.is_some() || !self.details_on_activate.is_empty()))
+        {
+            return Err("invalid preferred result");
+        }
+        let mut detail_ids = HashSet::new();
+        if self.details_on_activate.len() > items.len() || self.details_on_activate.iter().any(|id|
+            !detail_ids.insert(id) || !items.iter().any(|item| &item.id == id && item.preview.as_ref().is_some_and(|value| !value.trim().is_empty())))
+        {
+            return Err("invalid default detail target");
+        }
         let mut row_ids = HashSet::new();
         for row in &self.rows {
             if !ids.contains(row.result_id.as_str()) || !row_ids.insert(&row.result_id)

@@ -137,3 +137,25 @@ selection menu. Escape cancels. Rich results with nonempty `preview` also offer
 a host-local View details action; it displays the preview as plain text and
 retains the original authorized plugin action targets. Viewing details does not
 invoke a plugin action or start a new process. Escape returns to the list.
+
+### Foreground interactions (Agenda milestone, batch 13A)
+
+List presentations may specify `preferred_result` (an existing result ID) and
+`details_on_activate` (distinct existing result IDs with nonempty previews).
+These fields are optional and omitted when unused. They cannot be combined
+with a status presentation. The host highlights the preferred result without
+invoking it. Activating a detail-target row by keyboard or mouse opens its
+host-rendered preview instead of invoking its first action. All original
+plugin actions remain available through the action menu and details view.
+
+A successful action on a reusable rich list consumes its invocation lease.
+The host keeps the visible list while issuing a fresh query on the same worker,
+blocks other actions until the new lease arrives, and restores the previous
+selection by ID if it still exists. Failed refreshes discard the retained list.
+A clipboard write request is acknowledged in the footer, without replacing the
+list. The acknowledgement clears on navigation or another query/action.
+Legacy flat results retain their existing copy workflow. Successful URL opens
+from a rich command view dismiss the launcher. No new capabilities or host
+side effects are granted by the presentation hints. Older hosts reject these
+new fields, so update the host and pin the corresponding SDK before publishing
+plugins that use them.

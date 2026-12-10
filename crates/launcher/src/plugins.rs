@@ -281,6 +281,7 @@ pub struct PluginSearch {
     pub rich_view: bool,
     pub search_placeholder: Option<String>,
     filters: BTreeMap<String, String>,
+    restore_selection: Option<String>,
     generation: u64,
     pending: bool,
     trigger: Trigger,
@@ -312,6 +313,7 @@ impl PluginSearch {
         self.trigger = Trigger::Explicit;
         self.notice = None;
         self.selected = 0;
+        self.restore_selection = None;
     }
     pub fn set(&mut self, value: PluginActivation, trigger: Trigger, paths: &Paths) -> Task<Message> {
         let cached = if self.active.as_ref().is_some_and(|active| active.plugin == value.plugin) { self.presentation.take() } else { None };
@@ -331,6 +333,7 @@ impl PluginSearch {
             self.reply = None;
             self.notice = None;
             self.selected = 0;
+            self.restore_selection = None;
         } else {
             self.clear();
         }
@@ -386,10 +389,18 @@ impl PluginSearch {
                     // may describe filters but do not understand the new query field.
                     self.filters.retain(|id, option| reply.list.as_ref().is_some_and(|list|
                         list.filters.iter().any(|filter| &filter.id == id && &filter.selected == option)));
+                    let preferred = self.restore_selection.take();
+                    self.selected = preferred.as_deref().and_then(|id| reply.items.iter().position(|item| item.id == id))
+                        .or_else(|| reply.list.as_ref().and_then(|list| list.preferred_result.as_deref())
+                            .and_then(|id| reply.items.iter().position(|item| item.id == id))).unwrap_or(0);
                     self.presentation = Some(reply.presentation.clone());
                     self.reply = Some(reply);
                 },
-                Err(error) => self.notice = Some(Notice::Error(error)),
+                Err(error) => {
+                    self.reply = None;
+                    self.restore_selection = None;
+                    self.notice = Some(Notice::Error(error));
+                },
             }
         } else {
             // Release stale reply handles before scheduling the newest query.
@@ -408,6 +419,8 @@ impl PluginSearch {
         self.set(active, Trigger::Explicit, paths)
     }
     pub fn move_selection(&mut self, delta: i32) {
+        if self.busy { return; }
+        if self.retained_list() { self.notice = None; }
         let count = self.reply.as_ref().map_or(0, |reply| reply.items.len());
         if count > 0 {
             self.selected = self.selected.saturating_add_signed(delta as isize).min(count - 1);
@@ -432,14 +445,33 @@ impl PluginSearch {
         let generation = self.generation;
         self.busy = true;
         let sent = reply.actions.try_send(WorkerRequest::Invoke(ActionRequest { invocation, reply: send }));
-        self.reply = None;
+        // Keep only a visual snapshot for a reusable rich list. The busy flag
+        // blocks all invocations until a fresh query lease is installed.
+        if !(reply.reusable && reply.list.as_ref().is_some_and(|list| list.status.is_none())) {
+            self.reply = None;
+        }
+        self.notice = None;
         if sent.is_err() { return Task::done(Message::PluginInvoked(generation, Err("Plugin session ended".into()))); }
         Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin action worker stopped".into())) }, move |result| Message::PluginInvoked(generation, result))
     }
     pub fn action_finished(&mut self, generation: u64, succeeded: bool, paths: &Paths) -> (bool, Task<Message>) {
         self.busy = false;
-        if !succeeded || !self.reusable { self.stop_worker(); }
-        (generation == self.generation && self.active.is_some(), self.pump(paths))
+        let current = generation == self.generation && self.active.is_some();
+        if !succeeded || !self.reusable {
+            self.stop_worker();
+            if current { self.reply = None; }
+        }
+        // A successful invocation consumes the old runtime lease. Refresh the
+        // same foreground session before enabling any further actions.
+        if current && succeeded && self.reusable && self.reply.is_some() {
+            self.restore_selection = self.reply.as_ref().and_then(|reply| reply.items.get(self.selected)).map(|item| item.id.clone());
+            self.generation = self.generation.wrapping_add(1);
+            self.pending = true;
+        }
+        (current, self.pump(paths))
+    }
+    pub fn retained_list(&self) -> bool {
+        self.reply.as_ref().is_some_and(|reply| reply.reusable && reply.list.as_ref().is_some_and(|list| list.status.is_none()))
     }
     pub fn dismiss_after_copy(&self) -> bool { self.trigger != Trigger::Explicit }
     pub fn generation(&self) -> u64 { self.generation }
@@ -600,6 +632,40 @@ mod tests {
         assert!(!current && state.reusable && state.busy);
         let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected latest query"); };
         assert_eq!(request.value, value);
+        state.clear();
+    }
+
+    #[test]
+    fn rich_action_refreshes_lease_and_preserves_selection() {
+        use oml_plugin_sdk::protocol::{Action, SearchResult};
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut reply = empty_reply(&control, true);
+        reply.items = ["first", "second"].into_iter().map(|id| SearchResult {
+            id: id.into(), title: id.into(), subtitle: None, preview: None,
+            actions: vec![Action { id: "copy".into(), label: "Copy".into() }],
+        }).collect();
+        reply.list.as_mut().unwrap().preferred_result = Some("first".into());
+        let mut state = PluginSearch { active: Some(command_activation()), reusable: true,
+            worker_control: Some(control.clone()), reply: Some(reply.clone()), selected: 1,
+            ..Default::default() };
+        let generation = state.generation();
+        let _ = state.invoke(None);
+        let WorkerRequest::Invoke(_) = inbox.try_recv().unwrap() else { panic!("expected action"); };
+        assert!(state.busy && state.retained_list());
+        let _ = state.invoke(None);
+        assert!(inbox.try_recv().is_err());
+        let (current, _) = state.action_finished(generation, true, &paths);
+        assert!(current && state.busy && state.retained_list());
+        assert_ne!(generation, state.generation());
+        let WorkerRequest::Query(_) = inbox.try_recv().unwrap() else { panic!("expected fresh lease"); };
+        reply.query_id = 2;
+        let _ = state.results(state.generation(), Ok(reply), &paths);
+        assert_eq!(state.selected, 1);
+        assert!(!state.busy);
+        assert_eq!(state.reply.as_ref().unwrap().query_id, 2);
+        let _ = state.invoke(Some((generation, "first".into())));
+        assert!(inbox.try_recv().is_err());
         state.clear();
     }
 

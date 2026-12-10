@@ -229,7 +229,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
         .width(Length::Fill).style(move |_, status| p.input(status));
     let mut body = Column::new().spacing(6).width(Length::Fill);
     let mut count = String::new();
-    if state.busy {
+    if state.busy && !state.retained_list() {
         body = body.push(status("Working…", "Waiting for the extension.", false, p));
     } else if let Some(reply) = &state.reply && let Some(list) = &reply.list {
         if let Some(summary) = &list.summary {
@@ -294,15 +294,19 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
             }
             rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::RICH_ROW_HEIGHT)).padding([4, 8])
                 .style(move |_, status| p.result(selected, status))
-                .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
+                .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
         }
         body = body.push(result_viewport(rows, reply.items.len(), range, window_layout::RICH_ROW_HEIGHT, p));
     } else if let Some(notice) = &state.notice {
         body = body.push(status(if notice.is_error() { "Extension error" } else { "Extension status" }, shorten(notice.text(), 240), notice.is_error(), p));
     }
-    let action = state.reply.as_ref().and_then(|reply| reply.items.get(state.selected)).and_then(|item| item.actions.first()).map(|action| shorten(&action.label, 24));
+    let action = state.reply.as_ref().and_then(|reply| reply.items.get(state.selected).and_then(|item| {
+        if reply.list.as_ref().is_some_and(|list| list.details_on_activate.contains(&item.id)) { Some("View details".to_owned()) }
+        else { item.actions.first().map(|action| shorten(&action.label, 24)) }
+    }));
     let name = state.presentation.as_ref().map_or("Extension", |value| value.name.as_str());
-    let context = if count.is_empty() { shorten(name, 22) } else { count };
+    let context = if state.retained_list() && let Some(notice) = &state.notice { notice.text().to_owned() }
+        else if count.is_empty() { shorten(name, 22) } else { count };
     let footer = footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, Message::Command(Command::Close));
     panel(column![field, body.height(Length::Fill), container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }

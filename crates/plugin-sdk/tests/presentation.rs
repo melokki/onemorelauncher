@@ -23,6 +23,8 @@ fn presentation() -> ListPresentation {
         rows: vec![RowPresentation { result_id: "first".into(), leading_icon: Some(Icon::CheckCircle), leading_text: Some("09:00".into()), tone: Tone::Muted,
             accessories: vec![Accessory { icon: Some(Icon::People), text: Some("5".into()), tone: Tone::Normal }] }],
         status: None,
+        preferred_result: None,
+        details_on_activate: Vec::new(),
         filters: vec![Filter { id: "source".into(), label: "Source".into(), selected: "all".into(), options: vec![FilterOption { id: "all".into(), label: "All sources".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
     }
 }
@@ -140,4 +142,22 @@ fn status_screen_requires_message_and_at_most_one_action() {
     list.status = None;
     assert!(list.validate(&[]).is_ok());
     assert!(!serde_json::to_string(&list).unwrap().contains("status"));
+}
+
+#[test]
+fn interaction_hints_only_reference_current_results_with_details() {
+    let mut items = results();
+    items[1].preview = Some("Event details".into());
+    let mut list = presentation();
+    list.preferred_result = Some("second".into());
+    list.details_on_activate = vec!["second".into()];
+    assert!(list.validate(&items).is_ok());
+    let mut invalid = list.clone();
+    invalid.preferred_result = Some("missing".into());
+    assert!(invalid.validate(&items).is_err());
+    invalid = list.clone();
+    invalid.details_on_activate.push("second".into());
+    assert!(invalid.validate(&items).is_err());
+    list.details_on_activate = vec!["first".into()];
+    assert!(list.validate(&items).is_err());
 }

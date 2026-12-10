@@ -463,9 +463,31 @@ impl App {
         (0..self.search.result_count()).any(|i| self.search.result(i).is_some_and(|entry| entry.path.as_path() == path))
     }
 
+    fn activate_plugin(&mut self, row: Option<(u64, String)>) -> Task<Message> {
+        if self.plugins.busy { return Task::none(); }
+        if let Some(reply) = &self.plugins.reply {
+            let index = match &row {
+                Some((generation, id)) if *generation == self.plugins.generation() => reply.items.iter().position(|item| &item.id == id),
+                Some(_) => None,
+                None => Some(self.plugins.selected),
+            };
+            if let Some(index) = index && let Some(item) = reply.items.get(index) {
+                self.plugins.selected = index;
+                if reply.list.as_ref().is_some_and(|list| list.details_on_activate.contains(&item.id)) {
+                    self.palette_token = self.palette_token.wrapping_add(1);
+                    let mut palette = Palette::plugin(self.palette_token, self.plugins.generation(), item);
+                    palette.show_details();
+                    self.palette = Some(palette);
+                    return Task::none();
+                }
+            }
+        }
+        self.plugins.invoke(row)
+    }
+
     fn activate(&mut self) -> Task<Message> {
         if let Some(palette) = &self.palette { return self.choose_action(palette.token, palette.selected); }
-        if self.plugins.active.is_some() { return self.plugins.invoke(None); }
+        if self.plugins.active.is_some() { return self.activate_plugin(None); }
         let Some(entry) = self.search.selected() else { return Task::none() };
         self.launch_path(entry.path.clone())
     }
@@ -967,7 +989,7 @@ impl App {
                     .and_then(|list| list.filters.first()).map(|filter| filter.id.clone());
                 if let Some(filter) = filter { self.open_filter(self.plugins.generation(), &filter) } else { Task::none() }
             }
-            Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.plugins.invoke(Some((generation, id))),
+            Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.activate_plugin(Some((generation, id))),
             Message::PluginInvoked(generation, result) => {
                 let (current, task) = self.plugins.action_finished(generation, result.is_ok(), &self.paths);
                 if !current || !matches!(self.window, WindowState::Visible(_)) { return task; }
@@ -977,11 +999,11 @@ impl App {
                             // Request the clipboard write before closing the window.
                             iced::clipboard::write(text).chain(self.dismiss())
                         } else {
-                            self.plugins.notice = Some(Notice::Info("Copy requested. Edit the query to search again.".into()));
+                            self.plugins.notice = Some(Notice::Info(if self.plugins.retained_list() { "Copy requested" } else { "Copy requested. Edit the query to search again." }.into()));
                             iced::clipboard::write(text)
                         }
                     }
-                    Ok(Outcome::Done) => { self.plugins.notice = Some(Notice::Info("Action completed. Edit the query to search again.".into())); Task::none() }
+                    Ok(Outcome::Done) => { self.plugins.notice = Some(Notice::Info(if self.plugins.retained_list() { "Action completed" } else { "Action completed. Edit the query to search again." }.into())); Task::none() }
                     Ok(Outcome::ReplaceQuery(query)) => {
                         if let Some(mut value) = self.plugins.active.clone() {
                             value.query = query;
@@ -997,12 +1019,18 @@ impl App {
                             self.open_plugin(value)
                         } else { Task::none() }
                     }
-                    Ok(Outcome::OpenUrl(url)) => background("oml-open-url", move || applications::open_url(&url), move |result| Message::UrlOpened(generation, result)),
+                    Ok(Outcome::OpenUrl(url)) => {
+                        let generation = self.plugins.generation();
+                        background("oml-open-url", move || applications::open_url(&url), move |result| Message::UrlOpened(generation, result))
+                    },
                     Err(error) => { self.plugins.notice = Some(Notice::Error(error)); Task::none() }
                 };
                 Task::batch([task, effect])
             }
             Message::UrlOpened(generation, result) if generation == self.plugins.generation() && matches!(self.window, WindowState::Visible(_)) => {
+                if result.is_ok() && self.command_view.is_some() && self.plugins.rich_view {
+                    return self.dismiss();
+                }
                 self.plugins.notice = Some(result.map_or_else(Notice::Error, |()| Notice::Info("Opened URL".into())));
                 Task::none()
             }
