@@ -9,7 +9,7 @@ use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
     manifest::{Capability, Lifecycle, Manifest, valid_id},
-    presentation::ListPresentation,
+    presentation::{Filter, ListPresentation},
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
     settings::Values,
 };
@@ -280,6 +280,8 @@ pub struct PluginSearch {
     pub busy: bool,
     pub rich_view: bool,
     pub search_placeholder: Option<String>,
+    // Layout-only metadata, never a source of actionable filter targets.
+    pub header_filter: Option<Filter>,
     filters: BTreeMap<String, String>,
     restore_selection: Option<String>,
     generation: u64,
@@ -309,6 +311,7 @@ impl PluginSearch {
         self.presentation = None;
         self.rich_view = false;
         self.search_placeholder = None;
+        self.header_filter = None;
         self.pending = false;
         self.trigger = Trigger::Explicit;
         self.notice = None;
@@ -323,6 +326,7 @@ impl PluginSearch {
             active.plugin == value.plugin && active.command == value.command && active.mode == value.mode);
         let rich_view = same_view && self.rich_view;
         let placeholder = if same_view { self.search_placeholder.take() } else { None };
+        let header_filter = if same_view { self.header_filter.take() } else { None };
         let keep_worker = trigger == Trigger::Explicit && self.trigger == Trigger::Explicit
             && self.active.as_ref().is_some_and(|active| same_command(active, &value))
             && self.worker_control.is_some() && (self.reusable || self.busy);
@@ -340,6 +344,7 @@ impl PluginSearch {
         self.presentation = cached;
         self.rich_view = rich_view;
         self.search_placeholder = placeholder;
+        self.header_filter = header_filter;
         self.active = Some(value);
         self.trigger = trigger;
         self.pending = true;
@@ -385,6 +390,9 @@ impl PluginSearch {
                 Ok(reply) => {
                     self.rich_view = reply.list.is_some();
                     self.search_placeholder = reply.list.as_ref().and_then(|list| list.search_placeholder.clone());
+                    self.header_filter = reply.list.as_ref().and_then(|list| {
+                        (list.filters.len() == 1).then(|| list.filters[0].clone())
+                    });
                     // Only send selections explicitly changed by the user. Older peers
                     // may describe filters but do not understand the new query field.
                     self.filters.retain(|id, option| reply.list.as_ref().is_some_and(|list|
@@ -398,6 +406,7 @@ impl PluginSearch {
                 },
                 Err(error) => {
                     self.reply = None;
+                    self.header_filter = None;
                     self.restore_selection = None;
                     self.notice = Some(Notice::Error(error));
                 },
@@ -459,7 +468,7 @@ impl PluginSearch {
         let current = generation == self.generation && self.active.is_some();
         if !succeeded || !self.reusable {
             self.stop_worker();
-            if current { self.reply = None; }
+            if current { self.reply = None; self.header_filter = None; }
         }
         // A successful invocation consumes the old runtime lease. Refresh the
         // same foreground session before enabling any further actions.
@@ -674,19 +683,24 @@ mod tests {
         let mut activation = parse_query("@org.example.fixture ").unwrap();
         activation.command = Some("agenda-preview".into());
         let mut state = PluginSearch { active: Some(activation.clone()), busy: true,
-            rich_view: true, search_placeholder: Some("Filter events…".into()), ..Default::default() };
+            rich_view: true, search_placeholder: Some("Filter events…".into()),
+            header_filter: Some(Filter { id: "source".into(), label: "Source".into(), selected: "all".into(),
+                options: vec![oml_plugin_sdk::presentation::FilterOption { id: "all".into(), label: "All sources".into() }] }),
+            ..Default::default() };
         let paths = Paths { config: Default::default(), state: Default::default() };
         let generation = state.generation();
         activation.query = "stand-up".into();
         let _ = state.set(activation.clone(), Trigger::Explicit, &paths);
         assert!(state.rich_view);
         assert_eq!(state.search_placeholder.as_deref(), Some("Filter events…"));
+        assert_eq!(state.header_filter.as_ref().unwrap().selected, "all");
         assert_ne!(generation, state.generation());
         assert!(state.reply.is_none());
         activation.command = Some("schedule".into());
         let _ = state.set(activation, Trigger::Explicit, &paths);
         assert!(!state.rich_view);
         assert!(state.search_placeholder.is_none());
+        assert!(state.header_filter.is_none());
     }
 
     #[test]

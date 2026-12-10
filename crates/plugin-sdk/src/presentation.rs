@@ -48,6 +48,9 @@ pub struct Summary {
 pub struct SummaryItem {
     pub label: String,
     pub value: String,
+    /// Independent secondary line, e.g. a start time. Never an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Groups partition the flat result list in its original order. Headers are
@@ -100,6 +103,9 @@ pub struct Accessory {
 pub struct RowPresentation {
     pub result_id: String,
     pub leading_icon: Option<Icon>,
+    /// Optional sRGB identity colour, restricted to the leading marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_rgb: Option<[u8; 3]>,
     pub leading_text: Option<String>,
     #[serde(default)]
     pub tone: Tone,
@@ -142,7 +148,7 @@ impl ListPresentation {
         }
         if let Some(summary) = &self.summary
             && (!text(&summary.title, 256) || !optional_text(summary.subtitle.as_deref(), 512)
-                || summary.secondary.as_ref().is_some_and(|item| !text(&item.label, 128) || !text(&item.value, 512)))
+                || summary.secondary.as_ref().is_some_and(|item| !text(&item.label, 128) || !text(&item.value, 512) || !optional_text(item.detail.as_deref(), 128)))
         {
             return Err("invalid presentation summary");
         }
@@ -188,7 +194,8 @@ impl ListPresentation {
         let mut row_ids = HashSet::new();
         for row in &self.rows {
             if !ids.contains(row.result_id.as_str()) || !row_ids.insert(&row.result_id)
-                || !optional_text(row.leading_text.as_deref(), 128) || row.accessories.len() > MAX_ACCESSORIES {
+                || !optional_text(row.leading_text.as_deref(), 128) || row.accessories.len() > MAX_ACCESSORIES
+                || (row.marker_rgb.is_some() && row.leading_icon.is_none()) {
                 return Err("invalid presentation row");
             }
             for accessory in &row.accessories {

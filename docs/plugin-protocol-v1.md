@@ -159,3 +159,15 @@ from a rich command view dismiss the launcher. No new capabilities or host
 side effects are granted by the presentation hints. Older hosts reject these
 new fields, so update the host and pin the corresponding SDK before publishing
 plugins that use them.
+
+### Compact list visuals (Agenda milestone, batch 13B)
+
+`SummaryItem.detail` is an optional nonempty, control-free line of up to
+128 bytes, separate from the summary value. `RowPresentation.marker_rgb`
+is an optional three-byte sRGB array and requires a leading icon. The host
+limits this colour to the identity marker, adjusts it for contrast, and
+retains ownership of row text, selected backgrounds and semantic tones.
+Omitted fields preserve the previous wire shape. Older hosts cannot read
+these new fields when present. A single filter moves into the search header;
+while a new query is pending its cached label is disabled and never supplies
+an action target. No artwork or executable UI is involved.

@@ -5,8 +5,8 @@ pub const WIDTH: f32 = 620.0;
 pub const FULL_HEIGHT: u16 = 420;
 pub const RICH_WIDTH: f32 = 760.0;
 pub const RICH_HEIGHT: u16 = 560;
-pub const RICH_ROW_HEIGHT: u16 = 40;
-pub const RICH_VISIBLE_ROWS: usize = 7;
+pub const RICH_ROW_HEIGHT: u16 = 36;
+pub const RICH_VISIBLE_ROWS: usize = 8;
 pub const STATUS_HEIGHT: u16 = 280;
 pub const APP_ROW_HEIGHT: u16 = 40;
 pub const PLUGIN_ROW_HEIGHT: u16 = 46;
@@ -94,7 +94,7 @@ mod tests {
             assert_eq!(range.len(), RICH_VISIBLE_ROWS);
             assert!(range.contains(&selected));
         }
-        assert_eq!(viewport_range(64, 63, RICH_VISIBLE_ROWS), 57..64);
+        assert_eq!(viewport_range(64, 63, RICH_VISIBLE_ROWS), 56..64);
     }
 
     #[test]

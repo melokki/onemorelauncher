@@ -151,7 +151,7 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
-// Host-owned semantic glyphs. No plugin-supplied paths, markup or colors.
+// Host-owned semantic glyphs. No plugin-supplied paths or markup.
 fn glyph(icon: Icon) -> &'static str {
     match icon {
         Icon::Circle => "○", Icon::CheckCircle => "✓", Icon::Clock => "◷",
@@ -188,7 +188,9 @@ fn visible_group_headers(list: &ListPresentation, range: std::ops::Range<usize>)
 // Group headings consume viewport space too. Choose the largest range that
 // fits the fixed window, including a repeated heading on a continued group.
 fn rich_range(list: &ListPresentation, count: usize, selected: usize) -> std::ops::Range<usize> {
-    let budget = if list.filters.is_empty() { 350 } else { 320 };
+    // One filter shares the compact search header. Multiple filters retain
+    // their own row; budget for the three-line summary conservatively.
+    let budget = if list.filters.len() <= 1 { 350 } else { 316 };
     for capacity in (1..=window_layout::RICH_VISIBLE_ROWS).rev() {
         let range = window_layout::viewport_range(count, selected, capacity);
         let headers = visible_group_headers(list, range.clone()).len();
@@ -220,13 +222,38 @@ fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPr
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
+fn filter_control<'a>(filter: &oml_plugin_sdk::presentation::Filter, state: &crate::plugins::PluginSearch, p: Palette, inline: bool) -> Option<Element<'a, Message>> {
+    let option = filter.options.iter().find(|option| option.id == filter.selected)?;
+    let label = if inline { shorten(&option.label, 22) } else { format!("{}: {}", shorten(&filter.label, 10), shorten(&option.label, 12)) };
+    Some(button(row![text(label).size(12).color(p.foreground), text("▾").size(14).color(p.muted)]
+        .spacing(8).align_y(Alignment::Center))
+        .padding([8, 10]).style(move |_, status| p.filter_control(status))
+        .on_press_maybe((state.filters_interactive() && state.reply.is_some()).then(|| Message::OpenFilter(state.generation(), filter.id.clone()))).into())
+}
+
+fn leading_marker<'a>(icon: Icon, marker_rgb: Option<[u8; 3]>, tone: Tone, selected: bool, p: Palette) -> Element<'a, Message> {
+    let color = p.identity_marker(marker_rgb, selected, tone == Tone::Muted);
+    if matches!(icon, Icon::Circle | Icon::CheckCircle) {
+        let mark = if icon == Icon::CheckCircle { "✓" } else { "" };
+        container(text(mark).size(11).color(color)).width(18).height(18)
+            .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center)
+            .style(move |_| container::Style::default().border(Border { color, width: 1.5, radius: 9.0.into() })).into()
+    } else {
+        text(glyph(icon)).size(18).color(if marker_rgb.is_some() { color } else { tone_color(tone, selected, p) }).into()
+    }
+}
+
 fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id) -> Element<'a, Message> {
     if !state.busy && let Some(reply) = &state.reply && let Some(list) = &reply.list && let Some(kind) = list.status {
         return presented_status(reply, list, kind, state.generation(), p);
     }
     let field = text_input(state.search_placeholder.as_deref().unwrap_or("Search extension…"), query)
-        .id(Id::new(SEARCH_ID)).on_input(Message::QueryChanged).size(22).padding([12, 14])
+        .id(Id::new(SEARCH_ID)).on_input(Message::QueryChanged).size(18).padding([8, 12])
         .width(Length::Fill).style(move |_, status| p.input(status));
+    let mut search_header = row![field].spacing(8).align_y(Alignment::Center);
+    if let Some(filter) = &state.header_filter && let Some(control) = filter_control(filter, state, p, true) {
+        search_header = search_header.push(control).push(keycap::keys("alt+down", true, p));
+    }
     let mut body = Column::new().spacing(6).width(Length::Fill);
     let mut count = String::new();
     if state.busy && !state.retained_list() {
@@ -237,20 +264,19 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
             if let Some(subtitle) = &summary.subtitle { primary = primary.push(text(shorten(subtitle, 52)).size(12).color(p.muted)); }
             let mut heading = row![primary].spacing(16).align_y(Alignment::Center);
             if let Some(secondary) = &summary.secondary {
-                heading = heading.push(column![text(shorten(&secondary.label, 25)).size(12).color(p.muted),
-                    text(shorten(&secondary.value, 42)).size(14).color(p.foreground)].spacing(3).width(Length::Fill));
+                let mut next = column![text(shorten(&secondary.label, 25)).size(11).color(p.muted),
+                    text(shorten(&secondary.value, 34)).size(14).color(p.foreground)].spacing(3).width(Length::Fill);
+                if let Some(detail) = &secondary.detail {
+                    next = next.push(text(shorten(detail, 44)).size(12).color(p.accent_bright));
+                }
+                heading = heading.push(next);
             }
-            body = body.push(container(heading).height(56).align_y(iced::alignment::Vertical::Center));
+            body = body.push(container(heading).height(64).align_y(iced::alignment::Vertical::Center));
         }
-        if !list.filters.is_empty() {
+        if list.filters.len() > 1 {
             let mut controls = iced::widget::Row::new().spacing(6).align_y(Alignment::Center);
             for filter in &list.filters {
-                if let Some(option) = filter.options.iter().find(|option| option.id == filter.selected) {
-                    let label = format!("{}: {}  ▾", shorten(&filter.label, 16), shorten(&option.label, 22));
-                    controls = controls.push(button(text(label).size(12).color(p.foreground)).padding([4, 8])
-                        .style(move |_, status| p.result(false, status))
-                        .on_press_maybe(state.filters_interactive().then(|| Message::OpenFilter(state.generation(), filter.id.clone()))));
-                }
+                if let Some(control) = filter_control(filter, state, p, false) { controls = controls.push(control); }
             }
             if state.filters_interactive() { controls = controls.push(hint("alt+down", "Filter", p)); }
             body = body.push(controls);
@@ -273,12 +299,12 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
             let color = tone_color(tone, selected, p);
             let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
             if let Some(icon) = decoration.and_then(|row| row.leading_icon) {
-                content = content.push(container(text(glyph(icon)).size(18).color(color)).width(22).align_x(iced::alignment::Horizontal::Center));
+                content = content.push(container(leading_marker(icon, decoration.and_then(|row| row.marker_rgb), tone, selected, p)).width(22).align_x(iced::alignment::Horizontal::Center));
             } else if list.rows.iter().any(|row| row.leading_icon.is_some()) {
                 content = content.push(container(text("")).width(22));
             }
             if list.rows.iter().any(|row| row.leading_text.is_some()) {
-                content = content.push(container(text(shorten(decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or(""), 22)).size(12).color(color)).width(116));
+                content = content.push(container(text(shorten(decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or(""), 22)).size(12).color(color)).width(108));
             }
             let mut labels = column![text(shorten(&item.title, 64)).size(15).color(color)].width(Length::Fill);
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 50)).size(11).color(p.muted)); }
@@ -292,7 +318,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                     content = content.push(entry);
                 }
             }
-            rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::RICH_ROW_HEIGHT)).padding([4, 8])
+            rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::RICH_ROW_HEIGHT)).padding([3, 8])
                 .style(move |_, status| p.result(selected, status))
                 .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
         }
@@ -308,7 +334,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
     let context = if state.retained_list() && let Some(notice) = &state.notice { notice.text().to_owned() }
         else if count.is_empty() { shorten(name, 22) } else { count };
     let footer = footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, Message::Command(Command::Close));
-    panel(column![field, body.height(Length::Fill), container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
+    panel(column![search_header, body.height(Length::Fill), container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
@@ -319,7 +345,10 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
     if let Some(preview) = &state.preview {
         if state.kind == PaletteKind::Details {
             header = header.push(iced::widget::scrollable(text(preview.as_str()).size(14).color(p.foreground)).height(170));
-        } else { header = header.push(text(shorten(preview, 180)).size(12).color(p.muted)); }
+        } else {
+            let context = preview.lines().filter(|line| !line.trim().is_empty()).take(2).collect::<Vec<_>>().join("  ·  ");
+            header = header.push(text(shorten(&context, 100)).size(12).color(p.muted));
+        }
     }
     let range = window_layout::action_range(state.choices.len(), state.selected);
     let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
@@ -446,7 +475,7 @@ mod tests {
             assert!(range.contains(&selected));
             assert_eq!(range.len(), 5);
         }
-        assert_eq!(rich_range(&ListPresentation::default(), 15, 0), 0..7);
+        assert_eq!(rich_range(&ListPresentation::default(), 15, 0), 0..8);
     }
 
 }

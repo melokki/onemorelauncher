@@ -88,7 +88,7 @@ fn agenda_preview(query: &Query) -> ResponseMessage {
     let mut list = ListPresentation {
         search_placeholder: Some("Filter events…".into()),
         summary: Some(Summary { title: "Your schedule".into(), subtitle: Some("4 fictional events today".into()),
-            secondary: Some(SummaryItem { label: "Next up".into(), value: "Project refinement · 14:30".into() }) }),
+            secondary: Some(SummaryItem { label: "Next up".into(), value: "Project refinement".into(), detail: Some("14:30".into()) }) }),
         filters: vec![Filter { id: "calendar".into(), label: "Calendar".into(), selected: "all".into(),
             options: vec![FilterOption { id: "all".into(), label: "All calendars".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
         ..Default::default()
@@ -109,7 +109,7 @@ fn agenda_preview(query: &Query) -> ResponseMessage {
             Accessory { icon: Some(Icon::Video), text: None, tone },
         ] };
         list.rows.push(RowPresentation { result_id: id.clone(), leading_icon: Some(if past { Icon::CheckCircle } else { Icon::Circle }),
-            leading_text: Some(time.into()), tone, accessories });
+            marker_rgb: Some([230, 145, 85]), leading_text: Some(time.into()), tone, accessories });
         items.push(SearchResult { id, title: title.into(), subtitle: None, preview: Some(format!("Fictional event · {day} · {time}")),
             actions: vec![Action { id: "copy".into(), label: "Copy sample".into() }, Action { id: "done".into(), label: "Finish without copying".into() }] });
     }

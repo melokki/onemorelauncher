@@ -15,12 +15,12 @@ fn results() -> Vec<SearchResult> {
 fn presentation() -> ListPresentation {
     ListPresentation {
         search_placeholder: Some("Filter items…".into()),
-        summary: Some(Summary { title: "Your schedule".into(), subtitle: Some("3 items".into()), secondary: Some(SummaryItem { label: "Next up".into(), value: "Second item".into() }) }),
+        summary: Some(Summary { title: "Your schedule".into(), subtitle: Some("3 items".into()), secondary: Some(SummaryItem { label: "Next up".into(), value: "Second item".into(), detail: Some("Tomorrow at 14:30".into()) }) }),
         groups: vec![
             Group { id: "today".into(), title: "Today".into(), subtitle: Some("10 Dec".into()), result_ids: vec!["first".into(), "second".into()] },
             Group { id: "tomorrow".into(), title: "Tomorrow".into(), subtitle: None, result_ids: vec!["third".into()] },
         ],
-        rows: vec![RowPresentation { result_id: "first".into(), leading_icon: Some(Icon::CheckCircle), leading_text: Some("09:00".into()), tone: Tone::Muted,
+        rows: vec![RowPresentation { result_id: "first".into(), leading_icon: Some(Icon::CheckCircle), marker_rgb: Some([230, 145, 85]), leading_text: Some("09:00".into()), tone: Tone::Muted,
             accessories: vec![Accessory { icon: Some(Icon::People), text: Some("5".into()), tone: Tone::Normal }] }],
         status: None,
         preferred_result: None,
@@ -160,4 +160,24 @@ fn interaction_hints_only_reference_current_results_with_details() {
     assert!(invalid.validate(&items).is_err());
     list.details_on_activate = vec!["first".into()];
     assert!(list.validate(&items).is_err());
+}
+
+#[test]
+fn optional_visual_metadata_is_bounded_and_legacy_compatible() {
+    let items = results();
+    let mut list = presentation();
+    assert!(list.validate(&items).is_ok());
+    list.rows[0].leading_icon = None;
+    assert!(list.validate(&items).is_err());
+    list.rows[0].marker_rgb = None;
+    assert!(list.validate(&items).is_ok());
+    let summary = list.summary.as_mut().unwrap().secondary.as_mut().unwrap();
+    summary.detail = Some("x".repeat(129));
+    assert!(list.validate(&items).is_err());
+    list.summary.as_mut().unwrap().secondary.as_mut().unwrap().detail = None;
+    assert!(list.validate(&items).is_ok());
+    let wire = serde_json::to_string(&list).unwrap();
+    assert!(!wire.contains("marker_rgb") && !wire.contains("\"detail\":"));
+    assert_eq!(serde_json::from_str::<ListPresentation>(&wire).unwrap(), list);
+    assert!(serde_json::from_str::<[u8; 3]>("[256,0,0]").is_err());
 }

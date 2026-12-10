@@ -98,6 +98,35 @@ impl Palette {
             .border(Border { color: self.border, width: 1.0, radius: 5.0.into() })
     }
 
+    /// Identity colours are decorative, not text colours. Fall back to the
+    /// theme if the native colour would disappear on the active surface.
+    pub fn identity_marker(self, rgb: Option<[u8; 3]>, selected: bool, muted: bool) -> Color {
+        let background = if selected { self.selection } else { self.background };
+        let luminance = |color: Color| {
+            let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        };
+        let contrast = |color: Color| {
+            let a = luminance(color); let b = luminance(background);
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let native = rgb.map(|[r, g, b]| Color::from_rgb8(r, g, b));
+        let fallback = if muted { self.muted } else { self.accent_bright };
+        let color = native.filter(|color| contrast(*color) >= 3.0).unwrap_or(fallback);
+        if muted {
+            let mix = Color::from_rgb(color.r * 0.65 + background.r * 0.35,
+                color.g * 0.65 + background.g * 0.35, color.b * 0.65 + background.b * 0.35);
+            if contrast(mix) >= 3.0 { mix } else { color }
+        } else { color }
+    }
+
+    pub fn filter_control(self, status: button::Status) -> button::Style {
+        let mut style = self.result(false, status);
+        style.background = Some(if matches!(status, button::Status::Hovered | button::Status::Pressed) { self.selection.into() } else { self.surface.into() });
+        style.border = Border { color: self.border, width: 1.0, radius: 6.0.into() };
+        style
+    }
+
     pub fn divider(self) -> container::Style {
         container::Style::default().background(self.border)
     }
@@ -149,6 +178,14 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_marker_falls_back_when_colour_matches_background() {
+        let p = LauncherTheme::dark().unwrap().palette;
+        let background = [p.background.r, p.background.g, p.background.b].map(|v| (v * 255.0).round() as u8);
+        assert_eq!(p.identity_marker(Some(background), false, false), p.accent_bright);
+        assert_eq!(p.identity_marker(None, false, false), p.accent_bright);
+    }
 
     #[test]
     fn both_builtin_themes_parse() {
