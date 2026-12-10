@@ -8,11 +8,21 @@ use app::Page;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let page = match args.next().as_deref() {
-        None | Some("settings") => Page::General,
-        Some("marketplace") => Page::Discover,
+    let (page, start_launcher) = match args.next().as_deref() {
+        None => (Page::General, true),
+        Some("settings") => (Page::General, false),
+        Some("marketplace") => (Page::Discover, false),
+        Some("--check-stopped") => {
+            if args.next().is_some() { return Err("--check-stopped accepts no arguments".into()); }
+            for endpoint in [Endpoint::for_user()?, Endpoint::for_manager()?] {
+                if !matches!(endpoint.acquire(false)?, Instance::Absent) {
+                    return Err("Close Manager and quit the launcher before installing".into());
+                }
+            }
+            return Ok(());
+        }
         Some("--help" | "-h") => {
-            println!("Usage: one-more-launcher-manager [settings|marketplace]");
+            println!("Usage: one-more-launcher-manager [settings|marketplace|--check-stopped]");
             return Ok(());
         }
         Some(value) => return Err(format!("unknown argument: {value}").into()),
@@ -29,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?,
         Instance::Primary(primary) => {
             let listener = primary.listener()?;
-            app::run(page, listener)?;
+            app::run(page, listener, start_launcher)?;
             drop(primary);
         }
         Instance::Absent => return Err("could not acquire Manager instance".into()),

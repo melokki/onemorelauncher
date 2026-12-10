@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(page) = args.peek().and_then(|arg| arg.to_str()).and_then(oml_platform::manager::Page::parse) {
         let _ = args.next();
         if args.next().is_some() { return Err("Manager commands accept no additional arguments".into()); }
-        oml_platform::manager::open(page)?;
+        oml_platform::manager::open_detached(page)?;
         return Ok(());
     }
     if args.peek().is_some_and(|arg| arg == "migrate-theme") {

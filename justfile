@@ -71,13 +71,14 @@ bench-manager *args:
 check-boundaries:
     cargo test -p one-more-launcher-manager --test boundaries
 
-# Local development installation, with stable paths for desktop login startup.
-# Quit BOTH installed and development instances before replacing binaries.
+# User-local desktop installation with stable CLI/login paths.
+# Close Manager and quit the launcher before replacing either executable.
 install-local: build
-    install -d "$HOME/.local/bin"
-    install -m 755 target/release/one-more-launcher "$HOME/.local/bin/one-more-launcher"
-    install -m 755 target/release/one-more-launcher-manager "$HOME/.local/bin/one-more-launcher-manager"
-    @echo 'Installed. Open ~/.local/bin/one-more-launcher-manager to complete setup.'
+    sh packaging/install-desktop.sh target/release
+
+# Desktop packaging smoke tests with fake binaries and a temporary HOME.
+test-packaging:
+    sh packaging/test-install-desktop.sh
 
 # GUI-independent protocol and manifest tests.
 test-sdk:

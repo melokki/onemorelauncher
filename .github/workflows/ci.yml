@@ -25,3 +25,5 @@ jobs:
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --release -p one-more-launcher -p one-more-launcher-manager
+      - name: Desktop packaging filesystem tests
+        run: sh packaging/test-install-desktop.sh

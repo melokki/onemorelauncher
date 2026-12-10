@@ -99,13 +99,14 @@ pub struct App {
     close_pending: bool,
     pub onboarding: Option<usize>,
     first_refresh: bool,
+    start_launcher: bool,
     finishing_onboarding: bool,
     pub ipc_error: Option<String>,
     id: window::Id,
 }
 
-pub fn run(page: Page, listener: UnixListener) -> iced::Result {
-    iced::daemon(move || App::boot(page, &listener), App::update, crate::view::manager)
+pub fn run(page: Page, listener: UnixListener, start_launcher: bool) -> iced::Result {
+    iced::daemon(move || App::boot(page, &listener, start_launcher), App::update, crate::view::manager)
         .title(|_: &App, _: window::Id| String::from("One More Launcher Manager"))
         .theme(|app: &App, _: window::Id| app.theme.iced())
         .subscription(|_: &App| Subscription::batch([
@@ -116,7 +117,7 @@ pub fn run(page: Page, listener: UnixListener) -> iced::Result {
 }
 
 impl App {
-    fn boot(page: Page, listener: &UnixListener) -> (Self, Task<Message>) {
+    fn boot(page: Page, listener: &UnixListener, start_launcher: bool) -> (Self, Task<Message>) {
         let (mut sender, receiver) = mpsc::channel(16);
         let worker = listener.try_clone().and_then(|listener| std::thread::Builder::new().name("oml-manager-ipc".into()).spawn(move || {
             if let Err(error) = ipc::serve(listener, |command| {
@@ -145,7 +146,7 @@ impl App {
             page, theme: dark.clone(), dark, light,
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false },
             refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
-            confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, finishing_onboarding: false, ipc_error: None, id,
+            confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, start_launcher, finishing_onboarding: false, ipc_error: None, id,
         };
         if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
         (app, Task::batch([Task::run(receiver, std::convert::identity), open.map(Message::Opened), refresh()]))
@@ -177,6 +178,12 @@ impl App {
                     self.first_refresh = false;
                     if self.page == Page::General && self.snapshot.preferences.as_ref().is_some_and(|p| !p.general.onboarding_completed) && self.snapshot.config_error.is_none() {
                         self.onboarding = Some(0);
+                    }
+                    if self.start_launcher && self.snapshot.config_error.is_none()
+                        && matches!(&self.snapshot.connection, Connection::Offline)
+                    {
+                        self.saving = true;
+                        return operation(crate::startup::start_now);
                     }
                 }
             }

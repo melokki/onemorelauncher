@@ -1,5 +1,5 @@
 //! Manager discovery is relative to the installed launcher, never PATH or a shell.
-use std::{io, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{io, os::unix::{fs::PermissionsExt, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Stdio}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -36,14 +36,28 @@ pub fn executable() -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Blocking; invoke on a worker or from a CLI process, never the GUI thread.
-/// The Manager routes subsequent invocations to its existing window.
-pub fn open(page: Page) -> io::Result<()> {
-    let status = Command::new(executable()?)
+fn spawn(page: Page) -> io::Result<std::process::Child> {
+    Command::new(executable()?)
         .arg(page.argument())
+        .process_group(0)
         .stdin(Stdio::null())
-        .status()?;
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// The tray worker waits to reap the child without tying it to a terminal.
+pub fn open(page: Page) -> io::Result<()> {
+    let status = spawn(page)?.wait()?;
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("Manager exited with {status}"))) }
+}
+
+/// A short-lived CLI process returns immediately; the desktop process is independent.
+/// Successful spawn does not prove the Manager has painted a window.
+pub fn open_detached(page: Page) -> io::Result<()> {
+    // The calling CLI exits immediately, so the OS adopts/reaps the child.
+    let _child = spawn(page)?;
+    Ok(())
 }
 
 #[cfg(test)]
