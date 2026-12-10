@@ -16,6 +16,8 @@ pub enum Command {
     ReloadConfig = 10,
     ShowSettings = 11,
     ShowMarketplace = 12,
+    ApplyPreferences = 13,
+    ClearUsageHistory = 14,
 }
 
 impl Command {
@@ -53,6 +55,8 @@ impl Command {
             10 => Some(Self::ReloadConfig),
             11 => Some(Self::ShowSettings),
             12 => Some(Self::ShowMarketplace),
+            13 => Some(Self::ApplyPreferences),
+            14 => Some(Self::ClearUsageHistory),
             _ => None,
         }
     }
@@ -68,6 +72,10 @@ mod tests {
         assert_eq!(Command::from_wire(12), Some(Command::ShowMarketplace));
         assert!(!Command::ShowSettings.can_start());
         assert!(!Command::ShowMarketplace.can_start());
+        assert_eq!(Command::from_wire(13), Some(Command::ApplyPreferences));
+        assert_eq!(Command::from_wire(14), Some(Command::ClearUsageHistory));
+        assert!(!Command::ApplyPreferences.can_start());
+        assert!(!Command::ClearUsageHistory.can_start());
     }
 
     #[test]

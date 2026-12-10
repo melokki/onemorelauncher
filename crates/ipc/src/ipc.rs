@@ -120,6 +120,15 @@ impl Endpoint {
     /// Retry connection only during startup. Never resend a command after any
     /// bytes have been written: toggle must not be executed twice.
     pub fn send(&self, command: Command) -> io::Result<()> {
+        match self.send_reply(command)? {
+            Reply::Accepted => Ok(()),
+            Reply::Unknown => Err(io::Error::other("daemon response timed out; configuration outcome unknown")),
+            Reply::Rejected => Err(io::Error::other("daemon rejected command (busy, invalid configuration or incompatible protocol)")),
+        }
+    }
+
+    /// Preserve explicit rejection separately from an ambiguous transport failure.
+    pub fn send_reply(&self, command: Command) -> io::Result<Reply> {
         let started = Instant::now();
         let mut stream = loop {
             match UnixStream::connect(self.socket()) {
@@ -138,12 +147,11 @@ impl Endpoint {
         stream.read_exact(&mut response).map_err(|error| {
             io::Error::new(error.kind(), format!("daemon did not acknowledge command; outcome unknown: {error}"))
         })?;
-        if response == [ACCEPTED] {
-            Ok(())
-        } else if response == [UNKNOWN] {
-            Err(io::Error::other("daemon response timed out; configuration outcome unknown"))
-        } else {
-            Err(io::Error::other("daemon rejected command (busy, invalid configuration or incompatible protocol)"))
+        match response[0] {
+            ACCEPTED => Ok(Reply::Accepted),
+            REJECTED => Ok(Reply::Rejected),
+            UNKNOWN => Ok(Reply::Unknown),
+            _ => Err(io::Error::other("invalid daemon response; outcome unknown")),
         }
     }
 }

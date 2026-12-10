@@ -22,6 +22,7 @@ pub enum Message {
     TrayAction(tray::Action),
     ManagerFinished(Result<(), String>),
     ReloadConfig(std::sync::mpsc::SyncSender<bool>),
+    ResetHistory(std::sync::mpsc::SyncSender<bool>),
     Opened(window::Id),
     Closed(window::Id),
     Focused(window::Id),
@@ -69,7 +70,9 @@ struct App {
     notice: Option<String>,
     tray: Option<tray::TrayIcon>,
     #[cfg(target_os = "macos")]
-    _hotkey: Option<oml_platform::Hotkey>,
+    hotkey: Option<oml_platform::Hotkey>,
+    #[cfg(target_os = "macos")]
+    hotkey_override: bool,
 }
 
 pub fn run(
@@ -77,12 +80,12 @@ pub fn run(
     metrics: bool,
     visible: bool,
     listener: UnixListener,
-    hotkey: Option<String>,
+    hotkey: (Option<String>, bool),
     paths: Paths,
     preferences: Preferences,
 ) -> iced::Result {
     iced::daemon(
-        move || App::boot(theme.clone(), metrics, visible, &listener, hotkey.as_deref(), paths.clone(), preferences.clone()),
+        move || App::boot(theme.clone(), metrics, visible, &listener, (hotkey.0.as_deref(), hotkey.1), paths.clone(), preferences.clone()),
         App::update,
         App::view,
     )
@@ -98,10 +101,11 @@ impl App {
         metrics: bool,
         visible: bool,
         listener: &UnixListener,
-        hotkey: Option<&str>,
+        hotkey: (Option<&str>, bool),
         paths: Paths,
         preferences: Preferences,
     ) -> (Self, Task<Message>) {
+        let (hotkey, hotkey_override) = hotkey;
         let (sender, receiver) = mpsc::channel(32);
         let ipc_sender = sender.clone();
         let tray_sender = std::sync::Mutex::new(sender.clone());
@@ -122,9 +126,10 @@ impl App {
                     if matches!(command, Command::ShowSettings | Command::ShowMarketplace) {
                         return Reply::Rejected;
                     }
-                    if command == Command::ReloadConfig {
+                    if matches!(command, Command::ReloadConfig | Command::ApplyPreferences | Command::ResetHistory | Command::ClearUsageHistory) {
                         let (ack, reply) = std::sync::mpsc::sync_channel(1);
-                        if sender.try_send(Message::ReloadConfig(ack)).is_err() { return Reply::Rejected; }
+                        let message = if matches!(command, Command::ReloadConfig | Command::ApplyPreferences) { Message::ReloadConfig(ack) } else { Message::ResetHistory(ack) };
+                        if sender.try_send(message).is_err() { return Reply::Rejected; }
                         reply.recv_timeout(Duration::from_millis(1500)).map_or(Reply::Unknown, Reply::from)
                     } else { Reply::from(sender.try_send(Message::Command(command)).is_ok()) }
                 }) {
@@ -138,7 +143,7 @@ impl App {
             // Initialize on Iced's GUI thread and retain the manager in App.
             // Callback sends into the bounded command queue, never into UI state.
             let sender = std::sync::Mutex::new(sender);
-            match oml_platform::Hotkey::register(shortcut, move |command| {
+            match oml_platform::Hotkey::new(move |command| {
                 match sender.lock() {
                     Ok(mut sender) => {
                         if sender.try_send(Message::Command(command)).is_err() {
@@ -148,8 +153,11 @@ impl App {
                     Err(_) => eprintln!("Hotkey command queue unavailable"),
                 }
             }) {
-                Ok(manager) => {
-                    println!("Global shortcut: {shortcut}");
+                Ok(mut manager) => {
+                    match manager.replace(shortcut) {
+                        Ok(()) => println!("Global shortcut: {shortcut}"),
+                        Err(error) => eprintln!("Cannot register {shortcut}: {error}. Choose another shortcut in Manager."),
+                    }
                     Some(manager)
                 }
                 Err(error) => {
@@ -160,7 +168,7 @@ impl App {
         });
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = hotkey;
+            let _ = (hotkey, hotkey_override);
             drop(sender);
             println!("Bind one-more-launcher toggle to a shortcut in your desktop settings.");
         }
@@ -190,7 +198,9 @@ impl App {
             notice: None,
             tray: None,
             #[cfg(target_os = "macos")]
-            _hotkey: hotkey,
+            hotkey,
+            #[cfg(target_os = "macos")]
+            hotkey_override,
         };
         let task = match worker {
             Ok(worker) => {
@@ -304,15 +314,32 @@ impl App {
         Ok(())
     }
 
+    fn reset_history(&mut self) -> bool {
+        self.record_pending_launch = false;
+        self.search.clear_usage();
+        match self.history_store.reset() {
+            Ok(()) => { println!("Usage history cleared."); true }
+            Err(error) => { eprintln!("Session history cleared; could not reset saved history: {error}"); false }
+        }
+    }
+
     fn reload_preferences(&mut self) -> bool {
         let result = Preferences::load(&self.paths).map_err(|e| e.to_string()).and_then(|prefs| {
             let theme = LauncherTheme::from_preference(&prefs.appearance.theme)?;
-            // Validate and create the tray before committing the new live preferences.
-            // If native registration fails, leave the prior preferences untouched.
-            self.sync_tray(prefs.general.show_tray_icon)?;
+            // Stage fallible native changes before committing any live state.
+            let new_tray = if prefs.general.show_tray_icon && self.tray.is_none() {
+                Some(tray::create().map_err(|error| error.to_string())?)
+            } else { None };
+            #[cfg(target_os = "macos")]
             if prefs.shortcuts != self.preferences.shortcuts {
-                eprintln!("Shortcut preference changed; restart required in this batch.");
+                if self.hotkey_override {
+                    return Err("restart without --hotkey/--no-hotkey before editing shortcuts".into());
+                }
+                self.hotkey.as_mut().ok_or("no active native shortcut; restart with a valid shortcut")?
+                    .replace(&prefs.shortcuts.toggle_launcher).map_err(|error| error.to_string())?;
             }
+            if !prefs.general.show_tray_icon { self.tray = None; }
+            if let Some(new_tray) = new_tray { self.tray = Some(new_tray); }
             if !prefs.search.personalized_ranking { self.record_pending_launch = false; }
             self.search.set_personalized_ranking(prefs.search.personalized_ranking);
             self.theme = theme;
@@ -436,14 +463,12 @@ impl App {
                 self.wants_window = !self.wants_window;
                 self.reconcile()
             }
+            Message::ResetHistory(ack) => {
+                let _ = ack.send(self.reset_history());
+                Task::none()
+            }
             Message::Command(Command::ResetHistory) => {
-                // A launch already pending when reset is requested must not restore history.
-                self.record_pending_launch = false;
-                self.search.clear_usage();
-                match self.history_store.reset() {
-                    Ok(()) => println!("Usage history cleared."),
-                    Err(error) => eprintln!("Session history cleared; could not reset saved history: {error}"),
-                }
+                self.reset_history();
                 Task::none()
             }
             Message::Command(Command::Quit) => iced::exit(),

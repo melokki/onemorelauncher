@@ -104,9 +104,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if options.command == Command::Status {
                 println!("One More Launcher is running (IPC responsive).");
             } else if options.command == Command::ResetHistory {
-                println!("History reset requested. Check daemon output for persistence status.");
+                println!("Usage history cleared.");
             }
-            if options.command == Command::ReloadConfig { println!("Live preferences reloaded (theme, focus-loss behaviour, personalized ranking and tray visibility)."); }
+            if options.command == Command::ReloadConfig { println!("Live preferences reloaded (theme, focus-loss behaviour, personalized ranking, tray visibility and macOS shortcut)."); }
             Ok(())
         }
         Instance::Absent => Err("One More Launcher is not running".into()),
@@ -122,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("One More Launcher {} · {} · tiny-skia · PID {}", env!("CARGO_PKG_VERSION"), theme.name, std::process::id());
             println!("Discovering installed applications. Use a second invocation to control the daemon.");
             let hotkey = if options.hotkey_override { options.hotkey } else { Some(prefs.shortcuts.toggle_launcher.clone()) };
-            let result = app::run(theme, options.metrics, options.command != Command::Start, primary.listener()?, hotkey, paths, prefs);
+            let result = app::run(theme, options.metrics, options.command != Command::Start, primary.listener()?, (hotkey, options.hotkey_override), paths, prefs);
             // Hold the lock throughout the GUI lifetime; unlink only our socket.
             drop(primary);
             result?;

@@ -1,3 +1,4 @@
+use crate::preferences::{self, Edit};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::{Size, Subscription, Task, window};
 use oml_config::{Paths, Preferences};
@@ -65,7 +66,10 @@ impl Connection {
 #[derive(Debug, Clone)]
 pub enum Message {
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh,
-    Refreshed(Box<Snapshot>), IpcFailed(String), PreviewTheme(bool), RestoreTheme,
+    Refreshed(Box<Snapshot>), IpcFailed(String),
+    Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
+    ConfirmReset, CancelReset, ResetHistory,
+    Saved(Box<Snapshot>, Result<String, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -84,7 +88,12 @@ pub struct App {
     pub light: LauncherTheme,
     pub snapshot: Snapshot,
     pub refreshing: bool,
-    pub preview: bool,
+    pub saving: bool,
+    pub shortcut_input: String,
+    pub theme_input: String,
+    pub confirm_reset: bool,
+    pub notice: Option<Result<String, String>>,
+    close_pending: bool,
     pub ipc_error: Option<String>,
     id: window::Id,
 }
@@ -129,7 +138,8 @@ impl App {
         let mut app = Self {
             page, theme: dark.clone(), dark, light,
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking },
-            refreshing: true, preview: false, ipc_error: None, id,
+            refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
+            confirm_reset: false, notice: None, close_pending: false, ipc_error: None, id,
         };
         if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
         (app, Task::batch([Task::run(receiver, std::convert::identity), open.map(Message::Opened), refresh()]))
@@ -137,35 +147,84 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Navigate(page) => self.page = page,
+            Message::Navigate(page) => { self.page = page; self.confirm_reset = false; }
             Message::Activate(page) => {
                 self.page = page;
+                self.confirm_reset = false;
                 return Task::batch([window::minimize(self.id, false), window::gain_focus(self.id)]);
             }
             Message::Opened(id) if id == self.id => return window::gain_focus(id),
-            Message::Closed(id) if id == self.id => return iced::exit(),
-            Message::Refresh if !self.refreshing => {
+            Message::Closed(id) if id == self.id => {
+                if self.saving { self.close_pending = true; }
+                else { return iced::exit(); }
+            }
+            Message::Refresh if !self.refreshing && !self.saving => {
                 self.refreshing = true;
                 self.snapshot.connection = Connection::Checking;
                 return refresh();
             }
             Message::Refreshed(snapshot) => {
                 self.refreshing = false;
-                if !self.preview && let Some(theme) = &snapshot.theme { self.theme = theme.clone(); }
-                self.snapshot = *snapshot;
+                self.install_snapshot(*snapshot);
             }
             Message::IpcFailed(error) => self.ipc_error = Some(error),
-            Message::PreviewTheme(light) => {
-                self.preview = true;
-                self.theme = if light { self.light.clone() } else { self.dark.clone() };
+            Message::Edit(edit) => return self.edit(edit),
+            Message::ShortcutInput(value) if self.editable() => self.shortcut_input = value,
+            Message::ThemeInput(value) if self.editable() => self.theme_input = value,
+            Message::SaveShortcut => return self.edit(Edit::Shortcut(self.shortcut_input.clone())),
+            Message::SaveTheme => return self.edit(Edit::Theme(self.theme_input.clone())),
+            Message::ConfirmReset if self.editable() => self.confirm_reset = true,
+            Message::CancelReset => self.confirm_reset = false,
+            Message::ResetHistory if self.editable() && self.confirm_reset => {
+                self.confirm_reset = false;
+                self.saving = true;
+                self.notice = None;
+                return operation(preferences::reset_history);
             }
-            Message::RestoreTheme => {
-                self.preview = false;
-                self.theme = self.snapshot.theme.clone().unwrap_or_else(|| self.dark.clone());
+            Message::Saved(snapshot, result) => {
+                self.saving = false;
+                self.notice = Some(result);
+                self.install_snapshot(*snapshot);
+                if self.close_pending { return iced::exit(); }
             }
             _ => {}
         }
         Task::none()
+    }
+
+    pub fn editable(&self) -> bool {
+        !self.refreshing && !self.saving && self.snapshot.preferences.is_some()
+    }
+
+    fn install_snapshot(&mut self, snapshot: Snapshot) {
+        if let Some(theme) = &snapshot.theme { self.theme = theme.clone(); }
+        if let Some(prefs) = &snapshot.preferences {
+            self.shortcut_input = prefs.shortcuts.toggle_launcher.clone();
+            self.theme_input = prefs.appearance.theme.clone();
+        }
+        self.snapshot = snapshot;
+    }
+
+    fn edit(&mut self, edit: Edit) -> Task<Message> {
+        if !self.editable() { return Task::none(); }
+        let Some(expected) = self.snapshot.preferences.clone() else { return Task::none(); };
+        self.saving = true;
+        self.notice = None;
+        operation(move || preferences::save(&expected, edit))
+    }
+
+}
+
+fn operation(work: impl FnOnce() -> Result<String, String> + Send + 'static) -> Task<Message> {
+    let (sender, receiver) = oneshot::channel();
+    match std::thread::Builder::new().name("oml-manager-save".into()).spawn(move || {
+        let result = work();
+        let _ = sender.send((read_snapshot(), result));
+    }) {
+        Ok(_) => Task::perform(async move {
+            receiver.await.unwrap_or_else(|_| (failed_snapshot("Save worker stopped".into()), Err("Save outcome unknown; refresh before retrying.".into())))
+        }, |(snapshot, result)| Message::Saved(Box::new(snapshot), result)),
+        Err(error) => Task::done(Message::Saved(Box::new(failed_snapshot(error.to_string())), Err(error.to_string()))),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Manager layout. No colors are hardcoded here; all styles use the shared palette.
 use crate::app::{App, Area, Connection, Message, Page};
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use crate::preferences::Edit;
+use iced::widget::{Column, button, column, container, row, scrollable, text, text_input, toggler};
 use iced::{Alignment, Element, Length, window};
 use oml_design_system::{Palette, metrics as m};
 
@@ -33,6 +34,13 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
     if let Some(error) = &app.ipc_error {
         content = content.push(text(format!("Manager activation unavailable: {error}")).size(m::BODY).color(p.danger));
     }
+    if let Some(result) = &app.notice {
+        let (message, color) = match result {
+            Ok(message) => (message, p.success),
+            Err(message) => (message, p.danger),
+        };
+        content = content.push(text(message.as_str()).size(m::BODY).color(color));
+    }
     content = content.push(page_content(app, p));
     let content = scrollable(content.padding(m::LARGE)).height(Length::Fill).width(Length::Fill);
     let status_color = match &app.snapshot.connection {
@@ -44,9 +52,9 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         text("●").size(10).color(status_color),
         text(app.snapshot.connection.label()).size(m::CAPTION).color(p.muted),
         text("").width(Length::Fill),
-        button(text(if app.refreshing { "Refreshing…" } else { "Refresh" }).size(m::CAPTION))
+        button(text(if app.saving { "Saving…" } else if app.refreshing { "Refreshing…" } else { "Refresh" }).size(m::CAPTION))
             .padding([5, 9]).style(move |_, status| p.result(false, status))
-            .on_press_maybe((!app.refreshing).then_some(Message::Refresh)),
+            .on_press_maybe((!app.refreshing && !app.saving).then_some(Message::Refresh)),
         text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(m::CAPTION).color(p.muted),
     ].spacing(m::SMALL).align_y(Alignment::Center).padding([6, 20]);
     let layout = column![header, divider(p), row![sidebar, content].height(Length::Fill), divider(p), footer].height(Length::Fill).width(Length::Fill);
@@ -57,33 +65,61 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
     let prefs = app.snapshot.preferences.as_ref();
     let shortcut = prefs.map_or("Unavailable", |prefs| prefs.shortcuts.toggle_launcher.as_str());
     let flag = |value: Option<bool>| match value { Some(true) => "Enabled", Some(false) => "Disabled", None => "Unavailable" };
+    let editable = app.editable();
+    let connected = matches!(&app.snapshot.connection, Connection::Connected);
     let layout = match app.page {
         Page::General => column![
             description("A small utility that fits naturally into your workflow.", p),
             shortcut_panel(shortcut, p, true),
             section("Desktop integration", p),
-            preference("Launch at login", "Start automatically when you sign in.", flag(prefs.map(|v| v.general.launch_at_login)), p),
+            preference("Launch at login", "Automatic startup arrives with onboarding (Batch 10).", flag(prefs.map(|v| v.general.launch_at_login)), p),
             divider(p),
-            preference("Menu bar / tray icon", "Quick access to the launcher and Manager.", flag(prefs.map(|v| v.general.show_tray_icon)), p),
+            switch("Menu bar / tray icon", "Quick access to the launcher and Manager. You can reopen Manager from the CLI when hidden.", prefs.is_some_and(|v| v.general.show_tray_icon), editable, Edit::Tray, p),
             section("Behaviour", p),
-            preference("Dismiss on focus loss", "Close search when switching applications.", flag(prefs.map(|v| v.general.dismiss_on_focus_loss)), p),
-            description("These are saved preferences. Editing arrives in the next batch; automatic startup follows in onboarding.", p),
+            switch("Dismiss on focus loss", "Close search when switching applications.", prefs.is_some_and(|v| v.general.dismiss_on_focus_loss), editable, Edit::Dismiss, p),
+            description("Changes are saved automatically and applied to the running launcher.", p),
         ],
         Page::Appearance => {
             let selected = prefs.map_or("Unavailable", |v| v.appearance.theme.as_str());
-            column![description("Choose how the launcher and Manager look. Try a temporary preview below.", p),
+            let mut input = text_input("Absolute path to a theme file", &app.theme_input).padding(10).style(move |_, status| p.input(status));
+            if editable { input = input.on_input(Message::ThemeInput); }
+            column![description("Choose how the launcher and Manager look. Selecting a theme saves it immediately.", p),
                 preference("Saved theme", "Read from config.ron", selected, p),
-                row![theme_card(false, app.dark.palette, p), theme_card(true, app.light.palette, p)].spacing(m::MEDIUM),
-                if app.preview { nav("Restore saved theme", false, Message::RestoreTheme, p) } else { text("Previews are local to Manager and never modify your settings.").size(m::CAPTION).color(p.muted).into() },
-                section("Custom themes", p), description("Custom RON theme paths already work through configuration. Editing and selection will arrive with functional preferences.", p),
+                row![theme_card(false, app.dark.palette, p, selected == "forgejo-dark", editable), theme_card(true, app.light.palette, p, selected == "forgejo-light", editable)].spacing(m::MEDIUM),
+                section("Custom themes", p),
+                description("Enter an absolute path to a RON theme (legacy TOML themes also work).", p),
+                row![input, action("Apply theme", Message::SaveTheme, editable && app.theme_input.as_str() != selected, p)].spacing(8).align_y(Alignment::Center),
             ]
         }
-        Page::Shortcuts => column![description("Configure the way you activate your launcher.", p), shortcut_panel(shortcut, p, false),
-            description(if cfg!(target_os = "macos") { "This is the saved macOS shortcut. Active registration can differ if a CLI override is in use." } else { "Linux activation uses the shortcut configured in your desktop environment." }, p),
-            description("Shortcut editing and conflict validation are planned for functional preferences.", p)],
-        Page::Search => column![description("Personalize the ordering of installed applications.", p),
-            preference("Personalized ranking", "Use locally stored recent and frequent application launches.", flag(prefs.map(|v| v.search.personalized_ranking)), p), divider(p),
-            description("Search queries are not included in the application usage history. Editing and reset controls arrive in the next batch.", p)],
+        Page::Shortcuts => {
+            let mut content = column![description("Configure the way you activate your launcher.", p), shortcut_panel(shortcut, p, false)];
+            if cfg!(target_os = "macos") {
+                let enabled = editable && connected;
+                let mut input = text_input("ctrl+shift+space", &app.shortcut_input).padding(10).style(move |_, status| p.input(status));
+                if enabled { input = input.on_input(Message::ShortcutInput); }
+                content = content.push(row![input, action("Apply shortcut", Message::SaveShortcut, enabled && app.shortcut_input.as_str() != shortcut, p)].spacing(8).align_y(Alignment::Center))
+                    .push(description("Use a combination such as ctrl+shift+space or alt+shift+k. The launcher registers the replacement before releasing the previous shortcut. A CLI override must be removed before editing.", p));
+                if !connected { content = content.push(description("Start the launcher to validate and apply a shortcut.", p)); }
+            } else {
+                content = content.push(description("Linux shortcuts are managed by your desktop environment. Bind your preferred shortcut to:", p))
+                    .push(text("one-more-launcher toggle").color(p.accent_bright));
+            }
+            content
+        }
+        Page::Search => {
+            let mut content = column![description("Personalize the ordering of installed applications.", p),
+                switch("Personalized ranking", "Use locally stored recent and frequent application launches.", prefs.is_some_and(|v| v.search.personalized_ranking), editable, Edit::Ranking, p), divider(p),
+                description("Disabling ranking stops new usage recording without deleting existing history. Search queries are not stored in usage history.", p),
+                section("Application usage history", p)];
+            if app.confirm_reset {
+                content = content.push(description("Permanently clear usage history, including the legacy migration backup?", p))
+                    .push(row![action("Cancel", Message::CancelReset, !app.saving, p), action("Clear history", Message::ResetHistory, editable && connected, p)].spacing(8));
+            } else {
+                content = content.push(action("Clear usage history…", Message::ConfirmReset, editable && connected, p));
+            }
+            if !connected { content = content.push(description("Start the launcher to clear history safely.", p)); }
+            content
+        }
         Page::Discover => empty_state("◇", "A smaller launcher. More possibilities.", "The official plugin catalogue is not connected yet. Optional Rust plugins will be available when the plugin SDK and distribution system are ready.", p),
         Page::Installed => empty_state("▤", "A clean slate.", "Plugin installation and management are not available in this foundation build.", p),
         Page::Installation => column![description("The future installer will support both verified binary packages and local source builds.", p),
@@ -130,6 +166,20 @@ fn preference<'a>(title: &'static str, detail: &'static str, value: impl Into<St
         text(value.into()).size(m::BODY).color(p.secondary)].spacing(12).align_y(Alignment::Center).into()
 }
 
+fn action(label: &'static str, message: Message, enabled: bool, p: Palette) -> Element<'static, Message> {
+    button(text(label).size(m::BODY).color(if enabled { p.accent_bright } else { p.muted }))
+        .padding([9, 12]).style(move |_, status| p.result(false, status))
+        .on_press_maybe(enabled.then_some(message)).into()
+}
+
+fn switch(title: &'static str, detail: &'static str, value: bool, enabled: bool,
+    edit: fn(bool) -> Edit, p: Palette) -> Element<'static, Message> {
+    let mut control = toggler(value);
+    if enabled { control = control.on_toggle(move |value| Message::Edit(edit(value))); }
+    row![column![text(title).size(15).color(p.foreground), text(detail).size(m::CAPTION).color(p.muted)].spacing(4).width(Length::Fill), control]
+        .spacing(12).align_y(Alignment::Center).into()
+}
+
 fn shortcut_panel<'a>(shortcut: &str, p: Palette, link: bool) -> Element<'a, Message> {
     let mut keys = row![].spacing(m::SMALL).align_y(Alignment::Center);
     for key in shortcut.split('+').take(6) {
@@ -140,14 +190,14 @@ fn shortcut_panel<'a>(shortcut: &str, p: Palette, link: bool) -> Element<'a, Mes
     container(content).width(Length::Fill).padding(18).style(move |_| p.surface_panel()).into()
 }
 
-fn theme_card(light: bool, sample: Palette, p: Palette) -> Element<'static, Message> {
+fn theme_card(light: bool, sample: Palette, p: Palette, selected: bool, enabled: bool) -> Element<'static, Message> {
     let preview = container(column![
         container(text("Search applications…").size(m::CAPTION).color(sample.muted)).padding(8).width(Length::Fill).style(move |_| sample.surface_panel()),
         container(text("»  Ghostty").size(m::BODY).color(sample.selection_text)).padding(8).width(Length::Fill).style(move |_| iced::widget::container::Style::default().background(sample.selection)),
         text("    Firefox").size(m::BODY).color(sample.foreground),
     ].spacing(6)).padding(10).width(Length::Fill).style(move |_| sample.panel());
-    button(column![preview, text(if light { "Preview Forgejo Light" } else { "Preview Forgejo Dark" }).size(m::CAPTION).color(p.foreground)].spacing(10))
-        .padding(10).width(Length::Fill).style(move |_, status| p.result(false, status)).on_press(Message::PreviewTheme(light)).into()
+    button(column![preview, text(match (light, selected) { (true, true) => "Forgejo Light · Active", (false, true) => "Forgejo Dark · Active", (true, false) => "Forgejo Light", (false, false) => "Forgejo Dark" }).size(m::CAPTION).color(p.foreground)].spacing(10))
+        .padding(10).width(Length::Fill).style(move |_, status| p.result(selected, status)).on_press_maybe((enabled && !selected).then(|| Message::Edit(Edit::Theme(if light { "forgejo-light" } else { "forgejo-dark" }.into())))).into()
 }
 
 fn empty_state(icon: &'static str, title: &'static str, detail: &'static str, p: Palette) -> Column<'static, Message> {
