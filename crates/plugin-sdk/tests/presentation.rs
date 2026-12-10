@@ -25,6 +25,8 @@ fn presentation() -> ListPresentation {
         status: None,
         preferred_result: None,
         details_on_activate: Vec::new(),
+        details: Vec::new(),
+        settings_info: None,
         filters: vec![Filter { id: "source".into(), label: "Source".into(), selected: "all".into(), options: vec![FilterOption { id: "all".into(), label: "All sources".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
     }
 }
@@ -180,4 +182,35 @@ fn optional_visual_metadata_is_bounded_and_legacy_compatible() {
     assert!(!wire.contains("marker_rgb") && !wire.contains("\"detail\":"));
     assert_eq!(serde_json::from_str::<ListPresentation>(&wire).unwrap(), list);
     assert!(serde_json::from_str::<[u8; 3]>("[256,0,0]").is_err());
+}
+
+#[test]
+fn structured_details_and_icons_cannot_create_action_targets() {
+    use oml_plugin_sdk::presentation::{ActionIcon, DetailField, ResultDetails};
+    let items = results();
+    let mut list = presentation();
+    list.details.push(ResultDetails { result_id: "first".into(), fields: vec![DetailField {
+        label: "Date".into(), value: "Tomorrow".into(), icon: Some(Icon::Calendar),
+    }], action_icons: vec![ActionIcon { action_id: "open".into(), icon: Icon::Link }] });
+    assert!(list.validate(&items).is_ok());
+    list.details[0].action_icons[0].action_id = "missing".into();
+    assert!(list.validate(&items).is_err());
+    list.details[0].action_icons.clear();
+    list.details[0].fields[0].value = "bad\nvalue".into();
+    assert!(list.validate(&items).is_err());
+    list.details[0].fields[0].value = "Tomorrow".into();
+    list.details[0].result_id = "missing".into();
+    assert!(list.validate(&items).is_err());
+}
+
+#[test]
+fn settings_metadata_is_bounded_actionless_and_has_unique_values() {
+    use oml_plugin_sdk::presentation::{SettingChoices, SettingOption, SettingsInfo};
+    let mut list = ListPresentation { settings_info: Some(SettingsInfo { status: "Available".into(), choices: vec![SettingChoices {
+        setting_id: "calendar".into(), options: vec![SettingOption { value: String::new(), label: "All".into() }, SettingOption { value: "id:WORK".into(), label: "Work".into() }],
+    }] }), ..Default::default() };
+    assert!(list.validate(&[]).is_ok());
+    assert!(list.validate(&results()).is_err());
+    list.settings_info.as_mut().unwrap().choices[0].options[1].value.clear();
+    assert!(list.validate(&[]).is_err());
 }

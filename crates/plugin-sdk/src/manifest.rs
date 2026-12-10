@@ -25,6 +25,12 @@ pub struct Manifest {
     pub commands: Vec<PluginCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<crate::settings::Setting>,
+    /// Explicit read-only Manager query; never invoked during package discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_mode: Option<String>,
+    /// Text settings whose selectable values are supplied by settings_mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamic_settings: Vec<String>,
 }
 
 /// Named entry point into a plugin. Declaring a command neither executes it
@@ -157,6 +163,18 @@ impl Manifest {
             if !valid_text(&command.title, 128) || !valid_text(&command.description, 512) {
                 return Err(invalid("invalid command title or description"));
             }
+        }
+        if self.settings_mode.as_ref().is_some_and(|mode| !valid_id(mode)
+            || self.commands.iter().any(|command| &command.mode == mode)
+            || self.settings.is_empty() || self.lifecycle == Lifecycle::Background
+            || !self.activation.contains(&Activation::Explicit)) {
+            return Err(invalid("invalid settings mode"));
+        }
+        let mut dynamic_ids = HashSet::new();
+        if (!self.dynamic_settings.is_empty() && self.settings_mode.is_none()) || self.dynamic_settings.len() > self.settings.len()
+            || self.dynamic_settings.iter().any(|id| !dynamic_ids.insert(id) || !self.settings.iter().any(|field|
+                &field.id == id && matches!(field.kind, crate::settings::Kind::Text { .. }))) {
+            return Err(invalid("invalid dynamic settings fields"));
         }
         crate::settings::validate_schema(&self.settings).map_err(invalid)?;
         Ok(())

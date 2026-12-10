@@ -201,3 +201,20 @@ fn filter_selections_round_trip_without_changing_legacy_queries() {
     query.filters.insert("invalid id".into(), "work".into());
     assert!(request.validate().is_err());
 }
+
+#[test]
+fn dynamic_settings_require_explicit_foreground_text_fields() {
+    use oml_plugin_sdk::settings::{Kind, Setting, Value};
+    let mut manifest = Manifest::from_reader(EXAMPLE.as_bytes()).unwrap();
+    manifest.activation = vec![oml_plugin_sdk::manifest::Activation::Explicit];
+    manifest.settings.push(Setting { id: "source".into(), label: "Source".into(), description: String::new(),
+        kind: Kind::Text { max_bytes: 256 }, default: Value::Text(String::new()) });
+    manifest.dynamic_settings.push("source".into());
+    assert!(manifest.validate().is_err());
+    manifest.settings_mode = Some("settings".into());
+    assert!(manifest.validate().is_ok());
+    let serialized = ron::to_string(&manifest).unwrap();
+    assert_eq!(Manifest::from_reader(serialized.as_bytes()).unwrap(), manifest);
+    manifest.dynamic_settings.push("source".into());
+    assert!(manifest.validate().is_err());
+}

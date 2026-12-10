@@ -2174,6 +2174,7 @@ dependencies = [
  "oml-design-system",
  "oml-ipc",
  "oml-plugin-config",
+ "oml-plugin-runtime",
  "oml-plugin-sdk",
  "semver",
  "serde",

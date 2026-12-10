@@ -416,7 +416,8 @@ impl App {
         self.palette = if self.plugins.active.is_some() {
             self.plugins.reply.as_ref().and_then(|reply| reply.items.get(self.plugins.selected))
                 .map(|item| {
-                    let palette = Palette::plugin(self.palette_token, self.plugins.generation(), item);
+                    let palette = Palette::plugin(self.palette_token, self.plugins.generation(), item)
+                        .with_fields(self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()), &item.id);
                     if self.plugins.rich_view { palette.with_details(self.plugins.generation()) } else { palette }
                 })
         } else {
@@ -475,7 +476,8 @@ impl App {
                 self.plugins.selected = index;
                 if reply.list.as_ref().is_some_and(|list| list.details_on_activate.contains(&item.id)) {
                     self.palette_token = self.palette_token.wrapping_add(1);
-                    let mut palette = Palette::plugin(self.palette_token, self.plugins.generation(), item);
+                    let mut palette = Palette::plugin(self.palette_token, self.plugins.generation(), item)
+                        .with_fields(reply.list.as_ref(), &item.id);
                     palette.show_details();
                     self.palette = Some(palette);
                     return Task::none();

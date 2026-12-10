@@ -156,7 +156,7 @@ fn glyph(icon: Icon) -> &'static str {
     match icon {
         Icon::Circle => "○", Icon::CheckCircle => "✓", Icon::Clock => "◷",
         Icon::Calendar => "▦", Icon::People => "♙", Icon::Repeat => "↻",
-        Icon::Video => "▣", Icon::Link => "↗", Icon::Info => "ⓘ", Icon::Warning => "!",
+        Icon::Video => "▣", Icon::Link => "↗", Icon::Copy => "⧉", Icon::Info => "ⓘ", Icon::Warning => "!",
     }
 }
 
@@ -341,23 +341,46 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
     let p = theme.palette;
     use crate::actions::PaletteKind;
     let heading = match state.kind { PaletteKind::Actions => "Actions", PaletteKind::Filter => "Choose filter", PaletteKind::Details => "Details" };
-    let mut header = column![text(heading).size(22).color(p.accent_bright), text(shorten(&state.title, 80)).size(16).color(p.foreground)].spacing(4);
-    if let Some(preview) = &state.preview {
+    let detail_mode = state.kind == PaletteKind::Details && !state.fields.is_empty();
+    let mut header = column![text(heading).size(if detail_mode { 14 } else { 22 }).color(p.accent_bright), text(shorten(&state.title, 120)).size(if detail_mode { 23 } else { 16 }).color(p.foreground)].spacing(5);
+    if state.kind == PaletteKind::Details && !state.fields.is_empty() {
+        let mut fields = Column::new().spacing(5).width(Length::Fill);
+        for field in &state.fields {
+            let icon = field.icon.map_or("", glyph);
+            fields = fields.push(row![text(icon).size(16).color(p.muted).width(22),
+                text(field.label.as_str()).size(13).color(p.muted).width(110),
+                text(field.value.as_str()).size(14).color(p.foreground).width(Length::Fill)]
+                .spacing(8).align_y(Alignment::Center));
+        }
+        let height = (state.fields.len() as u16 * 28 + 12).min(220);
+        header = header.push(iced::widget::scrollable(fields).height(height));
+    } else if let Some(preview) = &state.preview {
         if state.kind == PaletteKind::Details {
             header = header.push(iced::widget::scrollable(text(preview.as_str()).size(14).color(p.foreground)).height(170));
         } else {
-            let context = preview.lines().filter(|line| !line.trim().is_empty()).take(2).collect::<Vec<_>>().join("  ·  ");
+            let context = if state.fields.is_empty() {
+                preview.lines().filter(|line| !line.trim().is_empty()).take(2).collect::<Vec<_>>().join("  ·  ")
+            } else { state.fields.iter().take(2).map(|field| field.value.as_str()).collect::<Vec<_>>().join("  ·  ") };
             header = header.push(text(shorten(&context, 100)).size(12).color(p.muted));
         }
     }
-    let range = window_layout::action_range(state.choices.len(), state.selected);
+    let range = if detail_mode { window_layout::viewport_range(state.choices.len(), state.selected, 4) } else { window_layout::action_range(state.choices.len(), state.selected) };
     let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
     for index in range.clone() {
         let selected = state.selected == index;
-        let content = row![text(shorten(&state.choices[index].0, 85)).size(16).color(if selected { p.selection_text } else { p.foreground }).width(Length::Fill), container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25)].align_y(Alignment::Center);
+        let color = if selected { p.selection_text } else { p.foreground };
+        let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
+        if !state.fields.is_empty() {
+            content = content.push(text(state.action_icon(index).map_or("", glyph)).size(16).color(if selected { p.selection_text } else { p.muted }).width(22));
+        }
+        content = content.push(text(shorten(&state.choices[index].0, 85)).size(16).color(color).width(Length::Fill))
+            .push(container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25));
         rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::ACTION_ROW_HEIGHT)).padding([4,9]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
     }
-    let footer = footer(p, heading, if state.kind == PaletteKind::Filter { "Select" } else { "Run" }, false, state.choices.len() > 1, id, Message::Escape(id));
+    let primary = if state.kind == PaletteKind::Filter { "Select" } else if detail_mode {
+        state.choices.get(state.selected).map_or("Run", |choice| choice.0.as_str())
+    } else { "Run" };
+    let footer = footer(p, heading, primary, false, state.choices.len() > 1, id, Message::Escape(id));
     let rows = result_viewport(rows, state.choices.len(), range, window_layout::ACTION_ROW_HEIGHT, p);
     panel(column![header, rows, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }

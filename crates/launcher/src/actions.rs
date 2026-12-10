@@ -1,5 +1,5 @@
 //! Snapshot action targets so selection changes cannot redirect an invocation.
-use oml_plugin_sdk::protocol::SearchResult;
+use oml_plugin_sdk::{presentation::{ActionIcon, DetailField, Icon}, protocol::SearchResult};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -15,6 +15,8 @@ pub struct Palette {
     pub token: u64,
     pub title: String,
     pub preview: Option<String>,
+    pub fields: Vec<DetailField>,
+    action_icons: Vec<ActionIcon>,
     pub choices: Vec<(String, Target)>,
     pub selected: usize,
     pub kind: PaletteKind,
@@ -25,12 +27,26 @@ pub enum PaletteKind { Actions, Filter, Details }
 
 impl Palette {
     pub fn application(token: u64, title: String, path: PathBuf) -> Self {
-        Self { token, title, preview: Some(path.display().to_string()), selected: 0, kind: PaletteKind::Actions,
+        Self { token, title, preview: Some(path.display().to_string()), fields: Vec::new(), action_icons: Vec::new(), selected: 0, kind: PaletteKind::Actions,
             choices: vec![("Open application".into(), Target::Application(path.clone())), ("Copy application path".into(), Target::CopyPath(path))] }
     }
     pub fn plugin(token: u64, generation: u64, item: &SearchResult) -> Self {
-        Self { token, title: item.title.clone(), preview: item.preview.clone(), selected: 0, kind: PaletteKind::Actions,
+        Self { token, title: item.title.clone(), preview: item.preview.clone(), fields: Vec::new(), action_icons: Vec::new(), selected: 0, kind: PaletteKind::Actions,
             choices: item.actions.iter().map(|action| (action.label.clone(), Target::Plugin { generation, result: item.id.clone(), action: action.id.clone() })).collect() }
+    }
+    pub fn with_fields(mut self, list: Option<&oml_plugin_sdk::presentation::ListPresentation>, id: &str) -> Self {
+        if let Some(detail) = list.and_then(|list| list.details.iter().find(|detail| detail.result_id == id)) {
+            self.fields = detail.fields.clone();
+            self.action_icons = detail.action_icons.clone();
+        }
+        self
+    }
+    pub fn action_icon(&self, index: usize) -> Option<Icon> {
+        match &self.choices.get(index)?.1 {
+            Target::Plugin { action, .. } => self.action_icons.iter().find(|entry| &entry.action_id == action).map(|entry| entry.icon),
+            Target::Details { .. } => Some(Icon::Info),
+            Target::Application(_) | Target::CopyPath(_) | Target::Filter { .. } => None,
+        }
     }
     pub fn with_details(mut self, generation: u64) -> Self {
         if self.preview.as_ref().is_some_and(|value| !value.trim().is_empty()) {
@@ -39,7 +55,7 @@ impl Palette {
         self
     }
     pub fn filter(token: u64, generation: u64, filter: &oml_plugin_sdk::presentation::Filter) -> Self {
-        Self { token, title: filter.label.clone(), preview: None, kind: PaletteKind::Filter,
+        Self { token, title: filter.label.clone(), preview: None, fields: Vec::new(), action_icons: Vec::new(), kind: PaletteKind::Filter,
             selected: filter.options.iter().position(|option| option.id == filter.selected).unwrap_or(0),
             choices: filter.options.iter().map(|option| (option.label.clone(), Target::Filter {
                 generation, id: filter.id.clone(), option: option.id.clone(),

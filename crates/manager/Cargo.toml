@@ -14,6 +14,7 @@ dev-tools = ["oml-ipc/dev-tools"]
 [dependencies]
 oml-plugin-config.workspace = true
 oml-plugin-sdk.workspace = true
+oml-plugin-runtime.workspace = true
 oml-config.workspace = true
 oml-ipc.workspace = true
 oml-design-system.workspace = true

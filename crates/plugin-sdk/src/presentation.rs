@@ -26,6 +26,11 @@ pub struct ListPresentation {
     /// Results whose default activation opens host-rendered preview details.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub details_on_activate: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<ResultDetails>,
+    /// Read-only metadata returned by an explicit settings-mode query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_info: Option<SettingsInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +90,7 @@ pub enum Icon {
     Repeat,
     Video,
     Link,
+    Copy,
     Info,
     Warning,
 }
@@ -128,6 +134,51 @@ pub struct Filter {
 #[serde(deny_unknown_fields)]
 pub struct FilterOption {
     pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultDetails {
+    pub result_id: String,
+    pub fields: Vec<DetailField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_icons: Vec<ActionIcon>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetailField {
+    pub label: String,
+    pub value: String,
+    pub icon: Option<Icon>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionIcon {
+    pub action_id: String,
+    pub icon: Icon,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsInfo {
+    pub status: String,
+    pub choices: Vec<SettingChoices>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingChoices {
+    pub setting_id: String,
+    pub options: Vec<SettingOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingOption {
+    pub value: String,
     pub label: String,
 }
 
@@ -190,6 +241,39 @@ impl ListPresentation {
             !detail_ids.insert(id) || !items.iter().any(|item| &item.id == id && item.preview.as_ref().is_some_and(|value| !value.trim().is_empty())))
         {
             return Err("invalid default detail target");
+        }
+        let mut structured_ids = HashSet::new();
+        if self.details.len() > items.len() || self.details.iter().any(|detail|
+            !ids.contains(detail.result_id.as_str()) || !structured_ids.insert(&detail.result_id)
+                || detail.fields.is_empty() || detail.fields.len() > 8
+                || detail.fields.iter().any(|field| !text(&field.label, 64) || !text(&field.value, 256))) {
+            return Err("invalid structured result details");
+        }
+        for detail in &self.details {
+            let item = items.iter().find(|item| item.id == detail.result_id).ok_or("unknown detail result")?;
+            let mut action_ids = HashSet::new();
+            if detail.action_icons.len() > item.actions.len() || detail.action_icons.iter().any(|entry|
+                !action_ids.insert(&entry.action_id) || !item.actions.iter().any(|action| action.id == entry.action_id)) {
+                return Err("invalid detail action icon");
+            }
+        }
+        if let Some(info) = &self.settings_info {
+            if !items.is_empty() || self.status.is_some() || self.summary.is_some() || !self.groups.is_empty()
+                || !self.rows.is_empty() || !self.filters.is_empty() || self.search_placeholder.is_some()
+                || !text(&info.status, 512) || info.choices.len() > 32 {
+                return Err("invalid settings information");
+            }
+            let mut fields = HashSet::new();
+            for choice in &info.choices {
+                let mut values = HashSet::new();
+                if !valid_id(&choice.setting_id) || !fields.insert(&choice.setting_id)
+                    || choice.options.is_empty() || choice.options.len() > MAX_FILTER_OPTIONS
+                    || choice.options.iter().any(|option| !values.insert(&option.value)
+                        || option.value.len() > 1024 || option.value.chars().any(char::is_control)
+                        || !text(&option.label, 128)) {
+                    return Err("invalid dynamic setting choices");
+                }
+            }
         }
         let mut row_ids = HashSet::new();
         for row in &self.rows {

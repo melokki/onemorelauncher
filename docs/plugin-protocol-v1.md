@@ -171,3 +171,9 @@ Omitted fields preserve the previous wire shape. Older hosts cannot read
 these new fields when present. A single filter moves into the search header;
 while a new query is pending its cached label is disabled and never supplies
 an action target. No artwork or executable UI is involved.
+
+### Structured details and explicit settings information
+
+`ListPresentation.details` optionally associates up to eight labelled fields with each existing result ID. Field and optional `action_icons` are host-owned semantic glyphs; action icons must reference an existing action on the same result and no new action targets are created. Existing `preview` remains the fallback and is required for default detail activation.
+
+A manifest may opt in with `settings_mode: Some("settings")`. Manager only queries this mode on explicit user request for an enabled, approved package. The query has empty text, no context or filters, and limit one. Return `PresentedResults` with zero items and `presentation.settings_info` containing a bounded `status` string and optional `choices` (setting ID and value/label options). The metadata must not contain actions or ordinary presentation content. The manifest declares `dynamic_settings: ["field-id"]` for text fields that can receive dynamic choices. Manager checks every choice against the current declared text setting schema and never invokes the plugin's actions. No probing happens at discovery or startup. Older plugins omit both extensions.

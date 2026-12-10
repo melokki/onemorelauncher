@@ -85,6 +85,7 @@ pub enum Message {
     PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
     RequestPluginChange(String, Change), ConfirmPluginChange(String, Change),
     SelectPlugin(String), PluginSetting(String, String, String), PluginTextInput(String, String, String), PluginDefaults, SavePluginSettings, DiscardPluginDraft,
+    QueryPluginInfo, PluginInfoLoaded(crate::plugin_settings::InfoResult),
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh, ReloadConfiguration,
     Refreshed(Box<Snapshot>), IpcFailed(String),
     Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
@@ -138,6 +139,8 @@ pub struct App {
     uninstalling_plugin: Option<String>,
     pub selected_plugin: Option<String>,
     pub plugin_draft: crate::plugin_settings::Draft,
+    pub plugin_info: Option<crate::plugin_settings::InfoResult>,
+    pub plugin_info_loading: bool,
     pub package_path: String,
     pub package_preview: Option<Box<Preview>>,
     pub pending_plugin_change: Option<(String, Change)>,
@@ -218,7 +221,7 @@ impl App {
         let mut app = Self {
             page, marketplace: marketplace::cached().ok(), marketplace_review: None, marketplace_review_all: false, extension_search: String::new(), marketplace_progress: String::new(),
             marketplace_loading: false, catalogue_error: None, building_plugin: None, build_logs_open: false, build_log_follow: true, build_failure: None, confirm_plugin_defaults: false, advanced_open: false, detail_origin: Page::Discover, artwork: Default::default(), notice_generation: 0,
-            marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, catalogue_manual_refresh: false, uninstalling_plugin: None, selected_plugin: None, plugin_draft: Default::default(), package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
+            marketplace_cancel: None, marketplace_clear_confirm: false, marketplace_generation: 0, marketplace_auto_attempted: false, catalogue_manual_refresh: false, uninstalling_plugin: None, selected_plugin: None, plugin_draft: Default::default(), plugin_info: None, plugin_info_loading: false, package_path: String::new(), package_preview: None, pending_plugin_change: None, theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] gallery: Default::default(),
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
             snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
@@ -240,6 +243,16 @@ impl App {
     }
 
     fn reduce(&mut self, message: Message) -> Task<Message> {
+        if let Message::PluginInfoLoaded(info) = message {
+            self.plugin_info_loading = false;
+            self.saving = false;
+            if self.close_pending { return iced::exit(); }
+            if self.page == Page::PluginDetail
+                && self.plugin_entry().is_some_and(|entry| entry.manifest.as_ref().ok() == Some(info.manifest.as_ref()) && matches!(entry.enabled, Ok(true))) {
+                self.plugin_info = Some(info);
+            }
+            return Task::none();
+        }
         // A quit requested during a save/build is terminal. Do not reopen
         // the Manager or start another operation while its worker unwinds.
         if self.close_pending && !matches!(&message, Message::Saved(..) | Message::Refreshed(..)
@@ -459,7 +472,16 @@ impl App {
                 self.notice = None;
                 return operation(move || local_plugins::change_for_user(&manifest, change));
             }
+            Message::QueryPluginInfo if !self.saving && !self.refreshing && !self.marketplace_loading && !self.plugin_dirty() && !self.plugin_info_loading && self.page == Page::PluginDetail => {
+                let Some(manifest) = self.plugin_entry().filter(|entry| matches!(entry.enabled, Ok(true)))
+                    .and_then(|entry| entry.manifest.as_ref().ok()).filter(|manifest| manifest.settings_mode.is_some()).cloned() else { return Task::none(); };
+                self.plugin_info_loading = true;
+                self.saving = true;
+                self.plugin_info = None;
+                return query_plugin_info(manifest);
+            }
             Message::SelectPlugin(id) if !self.saving && !self.refreshing => {
+                self.plugin_info = None;
                 self.pending_plugin_change = None;
                 if matches!(self.page, Page::Discover | Page::Installed | Page::ExtensionUpdates) { self.detail_origin = self.page; }
                 self.advanced_open = false;
@@ -489,6 +511,7 @@ impl App {
                 return self.save_plugin_settings();
             }
             Message::Navigate(page) => {
+                if page != Page::PluginDetail { self.plugin_info = None; }
                 self.recording_shortcut = false;
                 self.recording_plugin = None;
                 #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
@@ -498,6 +521,7 @@ impl App {
                 return Task::batch([reset_scroll(), self.maybe_refresh_catalogue()]);
             }
             Message::Activate(page) => {
+                if page != Page::PluginDetail { self.plugin_info = None; }
                 self.recording_shortcut = false;
                 self.recording_plugin = None;
                 #[cfg(feature = "dev-tools")] { self.gallery.leave(); }
@@ -742,6 +766,10 @@ impl App {
         }
         self.artwork.clear_icons();
         self.snapshot = snapshot;
+        if self.plugin_info.as_ref().is_some_and(|info| !self.plugin_entry().is_some_and(|entry|
+            entry.manifest.as_ref().ok() == Some(info.manifest.as_ref()) && matches!(entry.enabled, Ok(true)))) {
+            self.plugin_info = None;
+        }
         self.last_snapshot_at = Some(std::time::Instant::now());
         self.pending_plugin_change = None;
         self.reset_plugin_draft();
@@ -853,6 +881,17 @@ fn marketplace_task(cancel: Cancel, generation: u64, work: impl FnOnce(Cancel, B
             done_rx.await.unwrap_or_else(|_| Message::MarketplaceLoaded(Err("Marketplace worker stopped; refresh Installed before retrying.".into())))
         }, std::convert::identity)]),
         Err(error) => Task::done(Message::MarketplaceLoaded(Err(error.to_string()))),
+    }
+}
+
+fn query_plugin_info(manifest: oml_plugin_sdk::manifest::Manifest) -> Task<Message> {
+    let (sender, receiver) = oneshot::channel();
+    let expected = Box::new(manifest.clone());
+    match std::thread::Builder::new().name("oml-plugin-settings-info".into()).spawn(move || {
+        let _ = sender.send(crate::plugin_settings::query_info(&manifest));
+    }) {
+        Ok(_) => Task::perform(async move { receiver.await.unwrap_or_else(|_| Err("Settings worker stopped".into())) }, move |result| Message::PluginInfoLoaded(crate::plugin_settings::InfoResult { manifest: expected.clone(), result })),
+        Err(_) => Task::done(Message::PluginInfoLoaded(crate::plugin_settings::InfoResult { manifest: expected, result: Err("Could not start settings worker".into()) })),
     }
 }
 

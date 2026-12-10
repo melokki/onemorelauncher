@@ -559,13 +559,36 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
         content = content.push(build_failure(app,p));
     }
     if let Err(error) = &entry.enabled { content = content.push(components::feedback("Extension status unavailable", error, p.danger, p)); }
+    let info = app.plugin_info.as_ref().filter(|info| info.manifest.as_ref() == manifest && enabled).map(|info| &info.result);
+    if manifest.settings_mode.is_some() {
+        let status = match info {
+            Some(Ok(info)) => info.status.as_str(), Some(Err(error)) => error.as_str(),
+            None if app.plugin_info_loading => "Checking…", None => "Not checked",
+        };
+        content = content.push(section("Extension information", p)).push(components::group(vec![components::preference(
+            "Status", status, controls::control("Refresh", Message::QueryPluginInfo, discrete && enabled && !app.plugin_info_loading && !app.marketplace_loading, Variant::Outline, controls::STANDARD, p), p)], p));
+    }
     if entry.values.is_ok() {
         if !manifest.settings.is_empty() {
             let mut preferences = Vec::new();
             for field in &manifest.settings {
                 let raw = app.plugin_draft.get(&field.id).map(String::as_str).unwrap_or_default();
                 let setting = |value: String| Message::PluginSetting(entry.id.clone(),field.id.clone(),value);
-                let control: Element<'_, Message> = match &field.kind {
+                let dynamic = info.and_then(|result| result.as_ref().ok()).and_then(|info| info.choices.iter().find(|choices| choices.setting_id == field.id));
+                let control: Element<'_, Message> = if let Some(choices) = dynamic {
+                    let options: Vec<_> = choices.options.iter().cloned().map(DynamicChoice).collect();
+                    let selected = options.iter().find(|choice| choice.0.value == raw).cloned()
+                        .or_else(|| { let mut matching = options.iter().filter(|choice| choice.0.label == raw); let first = matching.next()?; matching.next().is_none().then(|| first.clone()) });
+                    if discrete {
+                        let id = field.id.clone(); let plugin = entry.id.clone();
+                        pick_list(options, selected, move |choice: DynamicChoice| Message::PluginSetting(plugin.clone(), id.clone(), choice.0.value))
+                            .placeholder("Choose…").width(180).text_size(m::BODY).padding(6).style(move |_, status| controls::select_style(p, status)).menu_style(move |_| controls::select_menu_style(p)).into()
+                    } else { text(selected.map_or_else(|| "Choose…".into(), |choice| choice.0.label)).size(m::BODY).color(p.muted).into() }
+                } else if manifest.dynamic_settings.contains(&field.id) {
+                    // Do not display internal identifiers or offer an unvalidated text field.
+                    let label = if raw.is_empty() { "Default" } else { "Saved selection" };
+                    text(format!("{label} · Refresh to choose")).size(m::BODY).color(p.muted).into()
+                } else { match &field.kind {
                     Kind::Boolean => {
                         let mut control = toggler(raw == "true");
                         if discrete { let id = field.id.clone(); let plugin = entry.id.clone(); control = control.on_toggle(move |value| Message::PluginSetting(plugin.clone(),id.clone(),value.to_string())); }
@@ -597,10 +620,10 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
                     Kind::Text { .. } | Kind::Integer { .. } => {
                         let mut input = text_input("Value",raw).width(180).padding(7).style(move |_,status| p.input(status));
                         if editable { let id = field.id.clone(); let plugin = entry.id.clone(); input = input.on_input(move |value| Message::PluginTextInput(plugin.clone(),id.clone(),value)).on_submit(Message::SavePluginSettings); }
-                        let hint = match &field.kind { Kind::Integer { min, max } => format!("{min}–{max}"), Kind::Text { max_bytes } => format!("Max {max_bytes} bytes · No secrets"), _ => unreachable!() };
-                        column![input,text(hint).size(m::CAPTION).color(p.muted)].spacing(3).into()
+                        let hint = match &field.kind { Kind::Integer { min, max } => format!("{min}–{max}"), Kind::Text { .. } => String::new(), _ => unreachable!() };
+                        if hint.is_empty() { input.into() } else { column![input,text(hint).size(m::CAPTION).color(p.muted)].spacing(3).into() }
                     }
-                };
+                }};
                 preferences.push(components::preference(field.label.as_str(),field.description.as_str(),control,p));
             }
             content = content.push(section("Preferences", p))
@@ -608,7 +631,7 @@ fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
             let mut tools = row![text("").width(Length::Fill)].spacing(6).align_y(Alignment::Center);
             if dirty && !app.saving {
                 tools = tools.push(controls::control("Discard", Message::DiscardPluginDraft, editable, Variant::Outline, controls::STANDARD, p)).push(controls::control("Apply", Message::SavePluginSettings, editable, Variant::Primary, controls::STANDARD, p));
-            } else { tools = tools.push(text(if app.marketplace_cancel.is_some() { "Preferences temporarily locked" } else if app.saving { "Saving…" } else if matches!(&app.notice,Some(Err(_))) { "Review save error" } else { "Saved automatically" }).size(m::CAPTION).color(p.muted)); }
+            } else { tools = tools.push(text(if app.marketplace_cancel.is_some() { "Preferences temporarily locked" } else if app.plugin_info_loading { "Checking extension information…" } else if app.saving { "Saving…" } else if matches!(&app.notice,Some(Err(_))) { "Review save error" } else { "Saved automatically" }).size(m::CAPTION).color(p.muted)); }
             content = content.push(tools);
             if dirty && !app.saving { content = content.push(text("Apply or discard text edits before changing other settings. Unapplied text is discarded when leaving this page.").size(m::CAPTION).color(p.muted)); }
         } else { content = content.push(description("This extension has no preferences.",p)); }
@@ -660,6 +683,12 @@ fn plugin_shortcut_rows<'a>(app: &'a App, entry: &'a crate::plugin_settings::Ent
 
 #[derive(Clone,PartialEq,Eq)]
 struct Choice(String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DynamicChoice(oml_plugin_sdk::presentation::SettingOption);
+impl std::fmt::Display for DynamicChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0.label) }
+}
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&display_option(&self.0)) }
 }

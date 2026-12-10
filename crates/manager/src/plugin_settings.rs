@@ -5,6 +5,12 @@ use oml_plugin_sdk::{manifest::{Capability, Manifest}, settings::{Kind, Value, V
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
+pub struct InfoResult {
+    pub manifest: Box<Manifest>,
+    pub result: Result<oml_plugin_sdk::presentation::SettingsInfo, String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Entry {
     pub id: String,
     pub icon: Option<Vec<u8>>,
@@ -60,6 +66,32 @@ pub fn save(manifest: &Manifest, expected: &Values, values: &Values) -> Result<S
     let paths = Paths::for_user().map_err(|e| e.to_string())?;
     save_settings(&paths, manifest, expected, values).map_err(|e| e.to_string())?;
     Ok("Plugin settings saved. Applied on its next query.".into())
+}
+
+/// Run only on an explicit Manager request, never during inspect/discovery.
+pub fn query_info(expected: &Manifest) -> Result<oml_plugin_sdk::presentation::SettingsInfo, String> {
+    use oml_plugin_runtime::{Approval, Cancellation, Session};
+    use oml_plugin_sdk::protocol::Query;
+    let mode = expected.settings_mode.clone().ok_or("No settings information available")?;
+    let paths = Paths::for_user().map_err(|e| e.to_string())?;
+    let package = oml_plugin_config::Package::load(&paths.config.join("plugins"), &expected.id).map_err(|e| e.to_string())?;
+    if package.manifest() != expected { return Err("Extension changed; reopen its settings".into()); }
+    let grants = Approvals::load(&paths).map_err(|e| e.to_string())?.capabilities(expected).ok_or("Enable this extension first")?;
+    let settings = load_settings(&paths, expected).map_err(|e| e.to_string())?;
+    let cancel = Cancellation::default();
+    let mut session = Session::start(&package, Approval { enabled: true, capabilities: grants }, std::time::Duration::from_secs(5), &cancel)
+        .map_err(|_| "Could not start settings query".to_owned())?;
+    let reply = session.query(Query { text: String::new(), mode: Some(mode), limit: 1, context: None, settings, filters: BTreeMap::new() }, &cancel)
+        .map_err(|_| "Could not retrieve settings information".to_owned())?;
+    let info = reply.presentation.and_then(|list| list.settings_info).ok_or("Extension did not provide settings information")?;
+    for choice in &info.choices {
+        let field = expected.settings.iter().find(|field| field.id == choice.setting_id).ok_or("Unknown settings field")?;
+        if !expected.dynamic_settings.contains(&choice.setting_id) || !matches!(field.kind, Kind::Text { .. }) || choice.options.iter().any(|option| !field.accepts(&Value::Text(option.value.clone()))) {
+            return Err("Invalid settings choices".into());
+        }
+    }
+    // Dropping the runtime closes the process. No action targets are invoked.
+    Ok(info)
 }
 
 #[cfg(test)]
