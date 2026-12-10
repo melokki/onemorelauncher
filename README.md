@@ -376,3 +376,7 @@ boolean, integer, select and text settings without running plugins. Settings
 are stored separately from package files and applied on the next explicit
 query. No plugins are installed or enabled automatically. See
 [plugin settings](docs/plugin-settings.md) and run `just test-plugin-settings`.
+
+## Official plugins
+
+See [official plugin development](docs/official-plugins.md) for the separate workspace and Calculator reference plugin.

@@ -2091,6 +2091,10 @@ dependencies = [
 [[package]]
 name = "oml-ipc"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "oml-platform"
@@ -2106,6 +2110,23 @@ dependencies = [
  "oml-ipc",
  "plist",
  "tray-icon",
+]
+
+[[package]]
+name = "oml-plugin-config"
+version = "0.1.0"
+dependencies = [
+ "oml-config",
+ "oml-plugin-sdk",
+ "serde",
+]
+
+[[package]]
+name = "oml-plugin-runtime"
+version = "0.1.0"
+dependencies = [
+ "oml-plugin-config",
+ "oml-plugin-sdk",
 ]
 
 [[package]]
@@ -2133,6 +2154,9 @@ dependencies = [
  "oml-core",
  "oml-design-system",
  "oml-platform",
+ "oml-plugin-config",
+ "oml-plugin-runtime",
+ "oml-plugin-sdk",
  "serde",
  "toml",
 ]
@@ -2145,6 +2169,8 @@ dependencies = [
  "oml-config",
  "oml-design-system",
  "oml-ipc",
+ "oml-plugin-config",
+ "oml-plugin-sdk",
 ]
 
 [[package]]
