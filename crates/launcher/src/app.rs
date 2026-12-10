@@ -1,3 +1,4 @@
+use crate::activation::{ActivationIndex, Trigger};
 use crate::actions::{Palette, Target};
 use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
 use crate::{plugins::{self, PluginReply, PluginSearch}, view};
@@ -22,6 +23,7 @@ const SCAN_TTL: Duration = Duration::from_secs(30);
 pub enum Message {
     Command(Command),
     PluginOpen(PluginActivation),
+    ActivationLoaded(window::Id, Result<ActivationIndex, String>),
     PluginResults(u64, Result<PluginReply, String>),
     PluginInvokeRow(u64, String),
     PluginInvoked(u64, Result<Outcome, String>),
@@ -65,6 +67,8 @@ struct App {
     palette: Option<Palette>,
     palette_token: u64,
     plugins: PluginSearch,
+    activation_index: ActivationIndex,
+    activation_scanning: bool,
     pending_activation: Option<PluginActivation>,
     quitting: bool,
     paths: Paths,
@@ -205,6 +209,8 @@ impl App {
             palette: None,
             palette_token: 0,
             plugins: PluginSearch::default(),
+            activation_index: ActivationIndex::default(),
+            activation_scanning: false,
             pending_activation: None,
             quitting: false,
             paths,
@@ -248,6 +254,7 @@ impl App {
             (WindowState::Hidden, true) => {
                 self.palette = None;
                 self.plugins.clear();
+                self.activation_index = ActivationIndex::default();
                 self.search.reset();
                 self.scroll_pixels = 0.0;
                 self.notice = None;
@@ -285,8 +292,16 @@ impl App {
         self.palette = None;
         self.wants_window = false;
         self.plugins.clear();
+        self.activation_index = ActivationIndex::default();
         self.pending_activation = None;
         self.reconcile()
+    }
+
+    fn refresh_activation(&mut self, id: window::Id) -> Task<Message> {
+        if self.activation_scanning { return Task::none(); }
+        self.activation_scanning = true;
+        let paths = self.paths.clone();
+        background("oml-activation-index", move || ActivationIndex::load(&paths), move |result| Message::ActivationLoaded(id, result))
     }
 
     fn refresh_if_stale(&mut self) -> Task<Message> {
@@ -583,7 +598,8 @@ impl App {
                 }
                 if self.wants_window {
                     let activation = self.pending_activation.take().map_or_else(Task::none, |value| self.open_plugin(value));
-                    Task::batch([window::gain_focus(id), operation::focus(Id::new(SEARCH_ID)), activation])
+                    let index = self.refresh_activation(id);
+                    Task::batch([window::gain_focus(id), operation::focus(Id::new(SEARCH_ID)), activation, index])
                 } else {
                     self.reconcile()
                 }
@@ -619,6 +635,7 @@ impl App {
                 self.has_focus = false;
                 self.palette = None;
                 self.plugins.clear();
+                self.activation_index = ActivationIndex::default();
                 if !self.wants_window { self.pending_activation = None; }
                 self.reconcile()
             }
@@ -628,8 +645,9 @@ impl App {
                 let start = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                 self.notice = None;
                 self.scroll_pixels = 0.0;
-                let mut activation = plugins::parse_query(&query);
-                if let Some(value) = &mut activation
+                let mut activation = plugins::parse_query(&query).map(|value| (value, Trigger::Explicit))
+                    .or_else(|| self.activation_index.route(&query));
+                if let Some((value, Trigger::Explicit)) = &mut activation
                     && let Some(previous) = &self.plugins.active
                     && previous.plugin == value.plugin
                 {
@@ -644,8 +662,26 @@ impl App {
                     #[cfg(feature = "dev-tools")]
                     oml_platform::ipc::record_developer_metrics(|snapshot| snapshot.last_filter_ms = Some(elapsed));
                 }
-                if let Some(value) = activation { self.plugins.set(value, &self.paths) }
+                if let Some((value, trigger)) = activation { self.plugins.set(value, trigger, &self.paths) }
                 else { self.plugins.clear(); Task::none() }
+            }
+            Message::ActivationLoaded(id, result) => {
+                self.activation_scanning = false;
+                if !self.is_visible(id) {
+                    if let WindowState::Visible(current) = self.window { return self.refresh_activation(current); }
+                    return Task::none();
+                }
+                match result {
+                    Ok(index) => self.activation_index = index,
+                    Err(error) => eprintln!("Plugin activation index unavailable: {error}"),
+                }
+                // Typing can begin before static inspection completes. Never
+                // replace a launched app, action palette or explicit interaction.
+                if self.wants_window && self.palette.is_none() && self.launching.is_none()
+                    && self.plugins.active.is_none()
+                    && let Some((value, trigger)) = self.activation_index.route(self.search.query())
+                { return self.plugins.set(value, trigger, &self.paths); }
+                Task::none()
             }
             Message::PluginOpen(value) => {
                 self.palette = None;
@@ -665,8 +701,13 @@ impl App {
                 if !current || !matches!(self.window, WindowState::Visible(_)) { return task; }
                 let effect = match result {
                     Ok(Outcome::CopyText(text)) => {
-                        self.plugins.notice = Some("Copy requested. Edit the query to search again.".into());
-                        iced::clipboard::write(text)
+                        if self.plugins.dismiss_after_copy() {
+                            // Request the clipboard write before closing the window.
+                            iced::clipboard::write(text).chain(self.dismiss())
+                        } else {
+                            self.plugins.notice = Some("Copy requested. Edit the query to search again.".into());
+                            iced::clipboard::write(text)
+                        }
                     }
                     Ok(Outcome::Done) => { self.plugins.notice = Some("Action completed. Edit the query to search again.".into()); Task::none() }
                     Ok(Outcome::ReplaceQuery(query)) => {
@@ -748,7 +789,7 @@ impl App {
     fn open_plugin(&mut self, value: PluginActivation) -> Task<Message> {
         self.palette = None;
         self.search.set_query(plugins::display_query(&value));
-        self.plugins.set(value, &self.paths)
+        self.plugins.set(value, Trigger::Explicit, &self.paths)
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {

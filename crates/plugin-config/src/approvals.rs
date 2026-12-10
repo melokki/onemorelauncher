@@ -37,6 +37,11 @@ impl Approvals {
         Ok(value)
     }
 
+    /// IDs with recorded grants; callers must still validate each current manifest.
+    pub fn enabled_ids(&self) -> impl Iterator<Item = &str> {
+        self.plugins.iter().map(|grant| grant.id.as_str())
+    }
+
     pub fn capabilities(&self, manifest: &Manifest) -> Option<Vec<Capability>> {
         self.plugins.iter().find(|grant| grant.id == manifest.id && grant.version == manifest.version
             && grant.capabilities.iter().all(|cap| manifest.capabilities.contains(cap)))

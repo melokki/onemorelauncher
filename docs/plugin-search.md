@@ -1,11 +1,34 @@
-# Explicit plugin search (Batch 13)
+# Plugin search (Batches 13–19)
 
-No plugins are bundled or automatically enabled. Normal application searches do
-not inspect the plugin directory, read grants, start workers, or send queries to
-plugins. The SDK and runtime are now linked into the launcher. The Manager still
+No plugins are bundled or automatically enabled. A short-lived worker reads
+approvals and statically inspects approved manifests once per launcher opening.
+Ordinary application keystrokes do not perform filesystem scans, execute plugins,
+or send application search queries to plugins. The SDK and runtime are now linked into the launcher. The Manager still
 has no runtime dependency.
 
 ## Activation
+
+Batch 19 supports declared short prefixes and automatic math recognition. With
+Calculator 0.1.1 installed and enabled, type `calc 128*32` or `128*32`.
+Enter copies the displayed result and requests dismissal after the clipboard
+write. Explicit ID / CLI copy behaviour is unchanged. Alt+Enter still lists
+secondary actions. A prefix requires a separating space and nonempty query;
+prefixes are ASCII case-insensitive. Math recognition requires a complete
+arithmetic-looking expression (not a bare number, application name or ISO
+date). Use a prefix or explicit ID for ambiguous expressions. The host does
+not evaluate math.
+
+The manifest must declare `Prefix("calc")` and/or `MathExpression`. Automatic
+math additionally requires a resolved Boolean setting with ID `automatic` and
+value true; this is a host convention using the existing protocol 1 schema.
+Calculator defaults to true after explicit plugin enablement. Disable automatic
+detection in Manager → Extensions → Installed → Calculator and save, then
+close/reopen the launcher. Prefix and explicit activation remain available.
+Explicit IDs take precedence over prefix routing, then math routing. Ambiguous
+prefix or math ownership falls back to application search; use the full ID.
+All rules and approvals are rechecked before running a plugin, including when
+an index becomes stale during an open window. No plugin runs merely because it
+was inspected. Context is never passed through automatic or prefix activation.
 
 Type `@org.example.fixture hello` into the search field. The `@` and separating
 space are required. The selected plugin must declare `Explicit`. The search
@@ -84,6 +107,5 @@ plugin worker. Normal quit cancels and joins plugin workers asynchronously.
 Each explicit query starts a fresh session. A successful result keeps the session
 alive until its first action, another query or dismissal. `Done`, `CopyText`,
 `ReplaceQuery`, same-plugin `Navigate` and authorized HTTP(S) URL outcomes are supported.
-Numeric quick selection, automatic prefix and math
-activation, persistent sessions and background plugins are deferred. Descendant
+Numeric quick selection, persistent sessions and background plugins are deferred. Descendant
 processes are not contained; only trusted local plugins should be used.

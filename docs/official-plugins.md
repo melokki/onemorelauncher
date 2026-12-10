@@ -10,12 +10,13 @@ test-only dependency. Manager and CI supply an immutable core checkout at that s
 by the source registry. SDK publication is not required.
 
 Build, stage and register Calculator by following the plugin repository README.
-It uses protocol 1, ID `org.onemorelauncher.calculator`, version 0.1.0, OnDemand
-lifecycle, Explicit activation and ClipboardWrite permission. Settings are
-inspected by Manager from its static RON manifest and read per explicit query.
+It uses protocol 1, ID `org.onemorelauncher.calculator`, version 0.1.1, OnDemand
+lifecycle, Explicit, Prefix("calc") and MathExpression activation and ClipboardWrite permission. Settings are
+inspected by Manager from its static RON manifest and read per query.
 Use `@org.onemorelauncher.calculator 128*32` to test; Enter copies the result and
-Alt+Enter shows the other actions. Automatic calculator detection and short
-aliases are not yet implemented. Installation and approval are available through Manager.
+Alt+Enter shows the other actions. With Batch 19, type `calc 128*32` or just `128*32`. Automatic math detection
+can be disabled in the Calculator settings. Installation and approval are
+available through Manager.
 
 ## Local installation (Batch 17)
 
@@ -37,7 +38,7 @@ a transaction against concurrent external filesystem writers. Disable revokes
 future queries and checks before invocation; dismiss any active plugin view to
 cancel the existing interaction. Uninstall retains settings and refuses packages
 containing unexpected files. Failed cleanup can leave a hidden removal directory
-for manual inspection. Package signatures and automatic activation are separate future batches.
+for manual inspection. Package signatures are a separate future batch.
 
 
 ## Official source Marketplace (Batch 18)
@@ -50,7 +51,9 @@ for manual inspection. Package signatures and automatic activation are separate 
    available with its native build toolchain. Git must support the repository's
    object format (full SHA-1 or SHA-256 IDs).
 4. From Installed, explicitly enable Calculator and grant the declared capability.
-5. Query `@org.onemorelauncher.calculator 128*32`.
+5. Query `128*32` or `calc 128*32` with Calculator 0.1.1 and Batch 19.
+   If 0.1.0 is installed, disable and uninstall it first (settings are retained),
+   refresh Discover, then install and enable 0.1.1. Automatic replacement is deferred.
 
 The registry at `registry/sources.json` has schema version 1, kind
 `source-catalogue`, one pinned `core_revision` and a list of plugins containing

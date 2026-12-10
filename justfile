@@ -88,9 +88,10 @@ test-sdk:
 test-runtime:
     cargo test -p oml-plugin-runtime --features test-peer
 
-# Explicit launcher search tests (does not install plugins).
+# Launcher search and static activation tests (does not install plugins).
 test-plugin-search:
     cargo test -p one-more-launcher plugins::tests
+    cargo test -p one-more-launcher activation::tests
 
 # Developer-only native peer for manual UI smoke tests.
 build-plugin-fixture:

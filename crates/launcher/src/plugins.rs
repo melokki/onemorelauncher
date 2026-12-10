@@ -1,13 +1,13 @@
-//! Explicit plugin search. Only one request is outstanding; superseded work is
+//! Plugin search. Only one request is outstanding; superseded work is
 //! cancelled, and the newest pending query replaces all intermediate queries.
-use crate::app::Message;
+use crate::{activation::Trigger, app::Message};
 use iced::{Task, futures::channel::oneshot};
 use oml_config::Paths;
 use oml_plugin_config::approvals::Approvals;
 use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
-    manifest::{Activation, Capability, valid_id},
+    manifest::{Capability, valid_id},
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult},
 };
 use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
@@ -61,18 +61,18 @@ pub struct PluginReply {
     actions: mpsc::SyncSender<ActionRequest>,
 }
 
-fn query_task(paths: Paths, value: PluginActivation, generation: u64, cancel: Cancellation) -> (Task<Message>, Option<JoinHandle<()>>) {
+fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generation: u64, cancel: Cancellation) -> (Task<Message>, Option<JoinHandle<()>>) {
     let (send, receive) = oneshot::channel();
     let worker = std::thread::Builder::new().name("oml-plugin-query".into()).spawn(move || {
         let result: Result<_, String> = (|| {
             validate_activation(&value)?;
             let package = Package::load(&paths.config.join("plugins"), &value.plugin).map_err(|error| error.to_string())?;
             let approval = approval(&paths, &package)?;
-            if !package.manifest().activation.contains(&Activation::Explicit) { return Err("Plugin does not allow explicit activation".into()); }
             if to_query(&value).context.is_some() && !approval.capabilities.contains(&Capability::InvocationContext) {
                 return Err("Plugin has no invocation context grant".into());
             }
             let settings = oml_plugin_config::load_settings(&paths, package.manifest()).map_err(|error| error.to_string())?;
+            if !trigger.allowed(package.manifest(), &settings) { return Err("Plugin no longer allows this activation; reopen the launcher".into()); }
             let mut query = to_query(&value);
             query.settings = settings.clone();
             let mut session = Session::start(&package, approval.clone(), TIMEOUT, &cancel).map_err(|error| error.to_string())?;
@@ -120,6 +120,7 @@ pub struct PluginSearch {
     pub busy: bool,
     generation: u64,
     pending: bool,
+    trigger: Trigger,
     cancel: Cancellation,
     workers: Vec<JoinHandle<()>>,
 }
@@ -130,12 +131,14 @@ impl PluginSearch {
         self.active = None;
         self.reply = None;
         self.pending = false;
+        self.trigger = Trigger::Explicit;
         self.notice = None;
         self.selected = 0;
     }
-    pub fn set(&mut self, value: PluginActivation, paths: &Paths) -> Task<Message> {
+    pub fn set(&mut self, value: PluginActivation, trigger: Trigger, paths: &Paths) -> Task<Message> {
         self.clear();
         self.active = Some(value);
+        self.trigger = trigger;
         self.pending = true;
         self.pump(paths)
     }
@@ -152,7 +155,7 @@ impl PluginSearch {
         }
         self.busy = true;
         self.cancel = Cancellation::default();
-        let (task, worker) = query_task(paths.clone(), value, self.generation, self.cancel.clone());
+        let (task, worker) = query_task(paths.clone(), value, self.trigger.clone(), self.generation, self.cancel.clone());
         self.workers.extend(worker);
         task
     }
@@ -199,6 +202,7 @@ impl PluginSearch {
         self.busy = false;
         (generation == self.generation && self.active.is_some(), self.pump(paths))
     }
+    pub fn dismiss_after_copy(&self) -> bool { self.trigger != Trigger::Explicit }
     pub fn generation(&self) -> u64 { self.generation }
     pub fn stop(&mut self) -> Vec<JoinHandle<()>> {
         self.clear();

@@ -2171,6 +2171,8 @@ dependencies = [
  "oml-ipc",
  "oml-plugin-config",
  "oml-plugin-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

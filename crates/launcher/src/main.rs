@@ -1,3 +1,4 @@
+mod activation;
 mod actions;
 mod app;
 mod history;
