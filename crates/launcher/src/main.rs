@@ -9,7 +9,7 @@ use oml_platform::{Command, ipc::{Endpoint, Instance}};
 use std::path::PathBuf;
 use theme::LauncherTheme;
 
-const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history|reload-config] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n  reload-config  Validate and apply saved live preferences\n  migrate-theme PATH  Convert a legacy TOML theme to a new RON file\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default from config.ron (ctrl+shift+space)\n  --no-hotkey        Disable native macOS shortcut\n";
+const USAGE: &str = "One More Launcher — application launcher\n\nUsage: one-more-launcher [open|toggle|start|close|quit|status|dark|light|reset-history|reload-config|settings|marketplace] [OPTIONS]\n\n  open      Open or focus the launcher (default)\n  toggle    Toggle the window; start if not running\n  start     Start hidden; do nothing if already running\n  close     Dismiss the window without exiting\n  quit      Stop the daemon\n  status    Check whether the IPC endpoint responds\n  dark/light  Switch the running daemon's theme\n  reset-history  Clear local application usage history in the running daemon\n  reload-config  Validate and apply saved live preferences\n  settings / marketplace  Open the companion Manager when installed\n  migrate-theme PATH  Convert a legacy TOML theme to a new RON file\n\nStartup options (open, toggle, start only):\n  --theme dark|light|PATH\n  --metrics\n  --hotkey SHORTCUT   macOS only; default from config.ron (ctrl+shift+space)\n  --no-hotkey        Disable native macOS shortcut\n";
 
 #[derive(Debug)]
 struct Options {
@@ -36,6 +36,12 @@ impl Default for Options {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if let Some(page) = args.peek().and_then(|arg| arg.to_str()).and_then(oml_platform::manager::Page::parse) {
+        let _ = args.next();
+        if args.next().is_some() { return Err("Manager commands accept no additional arguments".into()); }
+        oml_platform::manager::open(page)?;
+        return Ok(());
+    }
     if args.peek().is_some_and(|arg| arg == "migrate-theme") {
         let _ = args.next();
         let path = PathBuf::from(args.next().ok_or("migrate-theme requires a TOML path")?);
@@ -100,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else if options.command == Command::ResetHistory {
                 println!("History reset requested. Check daemon output for persistence status.");
             }
-            if options.command == Command::ReloadConfig { println!("Live preferences reloaded (theme, focus-loss behaviour and personalized ranking)."); }
+            if options.command == Command::ReloadConfig { println!("Live preferences reloaded (theme, focus-loss behaviour, personalized ranking and tray visibility)."); }
             Ok(())
         }
         Instance::Absent => Err("One More Launcher is not running".into()),

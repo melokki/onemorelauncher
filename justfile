@@ -49,3 +49,14 @@ reset-history:
 # Validate and apply saved live preferences in the resident launcher.
 reload-config:
     ./target/release/one-more-launcher reload-config
+
+# Measure resident startup with no search window.
+bench-hidden:
+    cargo run --release -p one-more-launcher -- start --metrics
+
+# Companion Manager commands (available after Batch 8).
+settings:
+    ./target/release/one-more-launcher settings
+
+marketplace:
+    ./target/release/one-more-launcher marketplace

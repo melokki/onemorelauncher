@@ -243,7 +243,7 @@ Preferences are created on first daemon startup, and malformed or unsupported fi
 )
 ```
 
-Edit the file without changing its private permissions, then `just reload-config` in a second terminal. The running daemon validates preferences and the selected theme before applying theme, focus-loss behaviour and ranking together. Disabling personalized ranking also stops recording new launches; existing usage is kept until `just reset-history`. A shortcut change takes effect on restart (native validation happens on registration); tray, launch-at-login and onboarding fields are reserved until later batches. `--theme`, `--hotkey` and `--no-hotkey` remain startup overrides; reload restores the saved theme, not the startup theme override. The `dark`/`light` commands remain session-only. The existing private two-byte desktop IPC is retained, with a new reload opcode that waits for application validation; timeout means the outcome is unknown, not necessarily rejected. Future plugin IPC remains versioned JSON.
+Edit the file without changing its private permissions, then `just reload-config` in a second terminal. The running daemon validates preferences and the selected theme before applying theme, focus-loss behaviour and ranking together. Disabling personalized ranking also stops recording new launches; existing usage is kept until `just reset-history`. A shortcut change takes effect on restart (native validation happens on registration); launch-at-login and onboarding fields are reserved until later batches; tray visibility is live since Batch 7. `--theme`, `--hotkey` and `--no-hotkey` remain startup overrides; reload restores the saved theme, not the startup theme override. The `dark`/`light` commands remain session-only. The existing private two-byte desktop IPC is retained, with a new reload opcode that waits for application validation; timeout means the outcome is unknown, not necessarily rejected. Future plugin IPC remains versioned JSON.
 
 ### Migration
 
@@ -254,3 +254,21 @@ On startup, if no `usage.ron` exists, valid private `usage.toml` is migrated onc
 ```
 
 Select the resulting RON file by absolute path in `config.ron`. TOML remains linked for legacy migration and can be removed after the compatibility period. No new runtime or background worker is required. Measure binary size and physical footprint again after building.
+
+
+## Batch 7 — Native desktop tray
+
+The launcher owns the tray for its process lifetime. macOS uses a template icon and accessory activation policy (no permanent Dock icon); Linux uses the StatusNotifierItem/KSNI backend without GTK or AppIndicator. Linux requires a desktop panel that hosts StatusNotifierItems; use the panel context menu (typically right click). The KSNI backend maintains a D-Bus service worker while the tray exists; our code adds no timer or polling loop. Shortcut and CLI activation still work if tray creation fails. macOS activation and focus need native testing, especially with other fullscreen apps.
+
+The native menu offers Open Launcher, Settings, Marketplace, Reload Configuration and Quit. Settings and Marketplace are disabled until an executable `one-more-launcher-manager` exists beside the launcher. Restart the launcher after installing the companion to refresh those menu entries. The Manager UI and its own single-instance routing are Batch 8, not included here. `one-more-launcher settings` and `one-more-launcher marketplace` resolve the same sibling executable, pass an allowlisted page argument and report missing executables or nonzero exits. These CLI commands work even with the launcher stopped and wait for the Manager invocation to exit. Tray requests use a worker that waits and reaps the child, never blocking Iced; it exists only for the lifetime of that invocation. No shell, PATH lookup, marketplace dependencies or placeholder manager.
+
+`show_tray_icon` in config.ron can be changed and applied using `just reload-config`. Turning it off drops the tray; turning it on registers it again. Native creation failure rejects live reload and retains the previous applied preferences. The saved file is not rolled back; edit it and retry. A missing desktop host may hide a successfully registered Linux item; use CLI activation. Menu bar appearance is native, not themed by the Iced palette. The Linux icon uses a small orange double-chevron; macOS recolours a monochrome template automatically. No assets or icon fonts needed.
+
+### Desktop smoke test
+
+1. Stop the old daemon, format/check/test/lint, then `just build`.
+2. Start hidden with `./target/release/one-more-launcher start --metrics`. Verify the tray appears without opening search. On macOS check Dock absence and use Ctrl+Shift+Space to open search, including after switching apps. On Linux check panel integration and the desktop shortcut invoking `toggle`.
+3. Choose Open Launcher, type and launch an application, then reopen. Check Escape and focus-loss dismissal. Repeat several times.
+4. Change `show_tray_icon: false` in config.ron and execute `just reload-config` from a second terminal. Check the tray disappears but shortcut/IPC remain usable. Restore `true`, reload and repeat; ensure no duplicate items. Check invalid theme reload does not alter tray visibility.
+5. The Manager items are disabled before Batch 8; `./target/release/one-more-launcher settings` should report the missing sibling instead of launching a placeholder. Quit using the native menu and check the process exits, tray disappears and a new daemon starts normally.
+6. Measure binary size and physical footprint (macOS `vmmap -summary PID | grep 'Physical footprint'`) with the tray enabled and disabled on fresh processes. On Linux compare PSS in `/proc/PID/smaps_rollup`. Compare search benchmark and warm-open task time with Batch 5. No claims of performance improvements until measured.

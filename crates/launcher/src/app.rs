@@ -7,7 +7,7 @@ use iced::{Element, Event, Size, Subscription, Task, Theme, event, mouse, window
 use oml_config::{Paths, Preferences};
 use oml_core::{Search, VISIBLE_RESULTS};
 use oml_platform::icons::{self, IconPixels};
-use oml_platform::{Command, ipc::Reply, applications::{self, Catalogue}};
+use oml_platform::{Command, ipc::Reply, applications::{self, Catalogue}, manager, tray};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -18,6 +18,9 @@ const SCAN_TTL: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub enum Message {
     Command(Command),
+    InitializeDesktop,
+    TrayAction(tray::Action),
+    ManagerFinished(Result<(), String>),
     ReloadConfig(std::sync::mpsc::SyncSender<bool>),
     Opened(window::Id),
     Closed(window::Id),
@@ -64,6 +67,7 @@ struct App {
     scan_started: Option<Instant>,
     launching: Option<window::Id>,
     notice: Option<String>,
+    tray: Option<tray::TrayIcon>,
     #[cfg(target_os = "macos")]
     _hotkey: Option<oml_platform::Hotkey>,
 }
@@ -100,6 +104,17 @@ impl App {
     ) -> (Self, Task<Message>) {
         let (sender, receiver) = mpsc::channel(32);
         let ipc_sender = sender.clone();
+        let tray_sender = std::sync::Mutex::new(sender.clone());
+        tray::install_handlers(move |action| {
+            match tray_sender.lock() {
+                Ok(mut sender) => {
+                    if sender.try_send(Message::TrayAction(action)).is_err() {
+                        eprintln!("Tray command queue unavailable");
+                    }
+                }
+                Err(_) => eprintln!("Tray command queue unavailable"),
+            }
+        });
         let worker = listener.try_clone().and_then(|listener| {
             std::thread::Builder::new().name("oml-ipc".into()).spawn(move || {
                 let mut sender = ipc_sender;
@@ -170,6 +185,7 @@ impl App {
             scan_started: None,
             launching: None,
             notice: None,
+            tray: None,
             #[cfg(target_os = "macos")]
             _hotkey: hotkey,
         };
@@ -178,7 +194,7 @@ impl App {
                 // The worker blocks on the local socket for the process lifetime.
                 drop(worker);
                 let scan = app.refresh_if_stale();
-                Task::batch([Task::run(receiver, std::convert::identity), scan, app.reconcile()])
+                Task::batch([Task::run(receiver, std::convert::identity), Task::done(Message::InitializeDesktop), scan, app.reconcile()])
             }
             Err(error) => Task::done(Message::IpcFailed(error.to_string())),
         };
@@ -275,6 +291,35 @@ impl App {
             move |result| Message::IconLoaded(path, started.elapsed(), result))
     }
 
+    fn sync_tray(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && self.tray.is_none() {
+            self.tray = Some(tray::create().map_err(|error| error.to_string())?);
+            if self.metrics { println!("[metrics] native tray created"); }
+        } else if !enabled && self.tray.take().is_some() && self.metrics {
+            println!("[metrics] native tray removed");
+        }
+        Ok(())
+    }
+
+    fn reload_preferences(&mut self) -> bool {
+        let result = Preferences::load(&self.paths).map_err(|e| e.to_string()).and_then(|prefs| {
+            let theme = LauncherTheme::from_preference(&prefs.appearance.theme)?;
+            // Validate and create the tray before committing the new live preferences.
+            // If native registration fails, leave the prior preferences untouched.
+            self.sync_tray(prefs.general.show_tray_icon)?;
+            if prefs.shortcuts != self.preferences.shortcuts {
+                eprintln!("Shortcut preference changed; restart required in this batch.");
+            }
+            if !prefs.search.personalized_ranking { self.record_pending_launch = false; }
+            self.search.set_personalized_ranking(prefs.search.personalized_ranking);
+            self.theme = theme;
+            self.preferences = prefs;
+            Ok(())
+        });
+        if let Err(error) = &result { eprintln!("Configuration reload rejected: {error}"); }
+        result.is_ok()
+    }
+
     fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::IconLoaded(path, elapsed, result) => {
@@ -344,20 +389,36 @@ impl App {
                     }
                 }
             }
+            Message::InitializeDesktop => {
+                #[cfg(target_os = "macos")]
+                if let Err(error) = tray::accessory_mode() {
+                    eprintln!("Could not hide Dock icon: {error}");
+                }
+                if let Err(error) = self.sync_tray(self.preferences.general.show_tray_icon) {
+                    eprintln!("Tray unavailable: {error}. Keyboard and CLI activation remain available.");
+                }
+                Task::none()
+            }
+            Message::TrayAction(action) if self.tray.is_some() => match action {
+                tray::Action::Launcher(command) => self.update_inner(Message::Command(command)),
+                tray::Action::Reload => {
+                    self.reload_preferences();
+                    Task::none()
+                }
+                tray::Action::Manager(page) => {
+                    let dismiss = self.dismiss();
+                    let launch = background("oml-manager", move || manager::open(page).map_err(|error| error.to_string()), Message::ManagerFinished);
+                    Task::batch([dismiss, launch])
+                }
+            },
+            Message::ManagerFinished(result) => {
+                if let Err(error) = result {
+                    eprintln!("Manager: {error}");
+                }
+                Task::none()
+            }
             Message::ReloadConfig(ack) => {
-                let result = Preferences::load(&self.paths).map_err(|e| e.to_string()).and_then(|prefs| {
-                    let theme = LauncherTheme::from_preference(&prefs.appearance.theme)?;
-                    if prefs.shortcuts != self.preferences.shortcuts {
-                        eprintln!("Shortcut preference changed; restart required in this batch.");
-                    }
-                    if !prefs.search.personalized_ranking { self.record_pending_launch = false; }
-                    self.search.set_personalized_ranking(prefs.search.personalized_ranking);
-                    self.theme = theme;
-                    self.preferences = prefs;
-                    Ok(())
-                });
-                if let Err(error) = &result { eprintln!("Configuration reload rejected: {error}"); }
-                let _ = ack.send(result.is_ok());
+                let _ = ack.send(self.reload_preferences());
                 Task::none()
             }
             Message::Command(Command::Open) => {
