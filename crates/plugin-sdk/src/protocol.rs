@@ -37,6 +37,9 @@ pub struct Query {
     pub mode: Option<String>,
     pub limit: u16,
     pub context: Option<InvocationContext>,
+    /// Effective non-secret settings; omitted for plugins without a schema.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: crate::settings::Values,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +121,7 @@ impl Request {
         if self.id == 0 { return Err("zero request id"); }
         match &self.message {
             RequestMessage::Query(q) => {
+                crate::settings::validate_wire(&q.settings).map_err(|_| "invalid query settings")?;
                 if q.limit == 0 || q.limit > MAX_RESULTS || !bounded_text(&q.text, 8192) {
                     return Err("invalid query text or limit");
                 }

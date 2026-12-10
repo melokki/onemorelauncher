@@ -22,7 +22,7 @@ impl Fixture {
     }
 }
 impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
-fn query(text: &str) -> Query { Query { text: text.into(), mode: None, limit: 6, context: None } }
+fn query(text: &str) -> Query { Query { text: text.into(), mode: None, limit: 6, context: None, settings: Default::default() } }
 fn invocation(id: u64) -> Invocation { Invocation { query_id: id, result_id: "answer".into(), action_id: "copy".into() } }
 const NORMAL: Duration = Duration::from_secs(3);
 
@@ -122,4 +122,21 @@ fn secondary_action_uses_its_own_id() {
     let mut selected = invocation(batch.query_id);
     selected.action_id = "done".into();
     assert_eq!(session.invoke(selected, &cancel).unwrap(), Outcome::Done);
+}
+
+#[test]
+fn effective_settings_are_delivered_and_invalid_values_rejected() {
+    use oml_plugin_sdk::settings::Value;
+    let fixture = Fixture::new("settings", "OnDemand", "");
+    let path = fixture.root.join(&fixture.id).join("plugin.ron");
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{}, settings: [(id: \"precision\", label: \"Precision\", kind: Integer(min: 1, max: 15), default: Integer(8))])", source.strip_suffix(')').unwrap())).unwrap();
+    let mut session = fixture.start(vec![], NORMAL);
+    let cancel = Cancellation::default();
+    assert_eq!(session.query(query("default"), &cancel).unwrap().items[0].subtitle.as_deref(), Some("Integer(8)"));
+    let mut custom = query("custom");
+    custom.settings.insert("precision".into(), Value::Integer(12));
+    assert_eq!(session.query(custom.clone(), &cancel).unwrap().items[0].subtitle.as_deref(), Some("Integer(12)"));
+    custom.settings.insert("precision".into(), Value::Integer(16));
+    assert!(session.query(custom, &cancel).is_err());
 }

@@ -124,7 +124,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             content
         }
         Page::Discover => empty_state("◇", "A smaller launcher. More possibilities.", "The official plugin catalogue is not connected yet. Optional Rust plugins will be available when the plugin SDK and distribution system are ready.", p),
-        Page::Installed => empty_state("▤", "A clean slate.", "Plugin installation and management are not available in this foundation build.", p),
+        Page::Installed => plugin_settings(app, p),
         Page::Installation => column![description("The future installer will support both verified binary packages and local source builds.", p),
             preference("Precompiled package", "Install without a compiler or external language runtime.", "Planned", p), divider(p),
             preference("Build from source", "Inspect a pinned Rust source revision, then compile locally.", "Planned", p), divider(p),
@@ -160,6 +160,85 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             preference("Interface", "Rust native desktop application", "Iced / tiny-skia", p), divider(p), description("The Manager is a separate executable and terminates when its window is closed.", p)],
     };
     layout.spacing(16).width(Length::Fill).into()
+}
+
+fn plugin_settings(app: &App, p: Palette) -> Column<'_, Message> {
+    use oml_plugin_sdk::settings::Kind;
+    let mut content = column![description("Configure locally registered plugins without starting them. Installation and enablement are separate.", p)];
+    let entries = match &app.snapshot.plugins {
+        Ok(entries) => entries,
+        Err(error) => return content.push(text(error.as_str()).color(p.danger)),
+    };
+    if entries.is_empty() {
+        return empty_state("▤", "A clean slate.", "No local plugin packages found. The installer will arrive in a later batch.", p);
+    }
+    let editable = !app.saving && !app.refreshing;
+    for entry in entries {
+        let label = match &entry.manifest {
+            Ok(manifest) => format!("{} · {}", manifest.name, manifest.version),
+            Err(_) => format!("{} · Invalid package", entry.id),
+        };
+        let selected = app.selected_plugin.as_ref() == Some(&entry.id);
+        content = content.push(button(text(label).size(m::BODY)).width(Length::Fill).padding(10)
+            .style(move |_, status| p.result(selected, status))
+            .on_press_maybe(editable.then(|| Message::SelectPlugin(entry.id.clone()))));
+    }
+    let Some(entry) = app.plugin_entry() else { return content.push(description("Select a plugin to view its settings.", p)); };
+    let manifest = match &entry.manifest {
+        Ok(manifest) => manifest,
+        Err(error) => return content.push(text(error.as_str()).color(p.danger)),
+    };
+    let values = match &entry.values {
+        Ok(values) => values,
+        Err(error) => return content.push(text(error.as_str()).color(p.danger)).push(description("Existing settings were not overwritten. Review the file and manifest before retrying.", p)),
+    };
+    content = content.push(divider(p)).push(text(manifest.name.as_str()).size(20).color(p.foreground))
+        .push(description(manifest.description.as_str(), p));
+    if manifest.settings.is_empty() { return content.push(description("This plugin declares no settings.", p)); }
+    for field in &manifest.settings {
+        let raw = app.plugin_draft.get(&field.id).map(String::as_str).unwrap_or_default();
+        let mut block = column![text(field.label.as_str()).size(15).color(p.foreground)];
+        if !field.description.is_empty() { block = block.push(description(field.description.as_str(), p)); }
+        match &field.kind {
+            Kind::Boolean => {
+                let mut control = toggler(raw == "true");
+                if editable {
+                    let id = field.id.clone();
+                    let plugin = entry.id.clone();
+                    control = control.on_toggle(move |value| Message::PluginSetting(plugin.clone(), id.clone(), value.to_string()));
+                }
+                block = block.push(control);
+            }
+            Kind::Select { options } => {
+                for option in options {
+                    let selected = option == raw;
+                    block = block.push(button(text(option.as_str()).size(m::BODY)).padding(8)
+                        .style(move |_, status| p.result(selected, status))
+                        .on_press_maybe((editable && !selected).then(|| Message::PluginSetting(entry.id.clone(), field.id.clone(), option.clone()))));
+                }
+            }
+            Kind::Integer { .. } | Kind::Text { .. } => {
+                let mut input = text_input("Value", raw).padding(8).style(move |_, status| p.input(status));
+                if editable {
+                    let id = field.id.clone();
+                    let plugin = entry.id.clone();
+                    input = input.on_input(move |value| Message::PluginSetting(plugin.clone(), id.clone(), value));
+                }
+                block = block.push(input);
+                let bounds = match &field.kind {
+                    Kind::Integer { min, max } => format!("Allowed: {min} to {max}"),
+                    Kind::Text { max_bytes } => format!("Maximum {max_bytes} UTF-8 bytes. Do not enter secrets."),
+                    _ => unreachable!(),
+                };
+                block = block.push(text(bounds).size(m::CAPTION).color(p.muted));
+            }
+        }
+        content = content.push(block.spacing(5)).push(divider(p));
+    }
+    let dirty = crate::plugin_settings::draft(values) != app.plugin_draft;
+    content.push(row![action("Restore defaults", Message::PluginDefaults, editable, p),
+        action("Save plugin settings", Message::SavePluginSettings, editable && dirty, p)].spacing(8))
+        .push(description("Changes apply to the next query. Selecting another plugin or refreshing discards unsaved edits.", p))
 }
 
 fn login_controls(app: &App, p: Palette) -> Element<'_, Message> {

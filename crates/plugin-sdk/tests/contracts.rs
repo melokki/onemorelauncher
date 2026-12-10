@@ -38,7 +38,7 @@ fn stable_json_shape_and_round_trip() {
     let mut bytes = Vec::new();
     write_frame(&mut bytes, &hello).unwrap();
     assert_eq!(String::from_utf8_lossy(&bytes), "{\"id\":1,\"message\":{\"type\":\"hello\",\"data\":{\"protocol\":1}}}\n");
-    let query = Request { id: 2, message: RequestMessage::Query(Query { text: "a\nb".into(), mode: Some("recipes".into()), limit: 6, context: Some(InvocationContext { cwd: Some("/tmp/project".into()), ..Default::default() }) }) };
+    let query = Request { id: 2, message: RequestMessage::Query(Query { text: "a\nb".into(), mode: Some("recipes".into()), limit: 6, context: Some(InvocationContext { cwd: Some("/tmp/project".into()), ..Default::default() }), settings: Default::default() }) };
     write_frame(&mut bytes, &query).unwrap();
     let mut reader = Cursor::new(bytes);
     assert_eq!(read_frame::<Request>(&mut reader).unwrap(), Some(hello));
@@ -66,7 +66,7 @@ fn rejects_invalid_frames_without_unbounded_reads() {
 #[test]
 fn rejects_invalid_context_and_result_batches() {
     use oml_plugin_sdk::protocol::{Action, SearchResult, validate_results};
-    let mut request = Request { id: 1, message: RequestMessage::Query(Query { text: "test".into(), mode: None, limit: 6, context: None }) };
+    let mut request = Request { id: 1, message: RequestMessage::Query(Query { text: "test".into(), mode: None, limit: 6, context: None, settings: Default::default() }) };
     assert!(request.validate().is_ok());
     request.id = 0;
     assert!(request.validate().is_err());
@@ -79,4 +79,49 @@ fn rejects_invalid_context_and_result_batches() {
     let mut invalid = result;
     invalid.actions.push(invalid.actions[0].clone());
     assert!(validate_results(&[invalid], 1).is_err());
+}
+
+#[test]
+fn settings_schema_validates_and_resolves_defaults() {
+    use oml_plugin_sdk::settings::{Kind, Setting, Value, Values, resolve, validate_schema};
+    let schema = vec![Setting {
+        id: "precision".into(), label: "Precision".into(), description: String::new(),
+        kind: Kind::Integer { min: 1, max: 15 }, default: Value::Integer(8),
+    }, Setting {
+        id: "angle".into(), label: "Angle".into(), description: String::new(),
+        kind: Kind::Select { options: vec!["degrees".into(), "radians".into()] }, default: Value::Text("degrees".into()),
+    }];
+    assert!(validate_schema(&schema).is_ok());
+    let mut overrides = Values::new();
+    assert_eq!(resolve(&schema, &overrides).unwrap()["precision"], Value::Integer(8));
+    overrides.insert("precision".into(), Value::Integer(12));
+    assert_eq!(resolve(&schema, &overrides).unwrap()["precision"], Value::Integer(12));
+    overrides.insert("precision".into(), Value::Integer(16));
+    assert!(resolve(&schema, &overrides).is_err());
+    overrides.insert("precision".into(), Value::Boolean(true));
+    assert!(resolve(&schema, &overrides).is_err());
+    overrides.clear();
+    overrides.insert("removed".into(), Value::Boolean(true));
+    assert!(resolve(&schema, &overrides).is_err());
+    let mut invalid = schema.clone();
+    invalid[1].id = invalid[0].id.clone();
+    assert!(validate_schema(&invalid).is_err());
+    invalid = schema;
+    invalid[1].default = Value::Text("unknown".into());
+    assert!(validate_schema(&invalid).is_err());
+}
+
+#[test]
+fn settings_are_optional_in_existing_wire_queries() {
+    use oml_plugin_sdk::settings::Value;
+    let old = r#"{"id":2,"message":{"type":"query","data":{"text":"hi","mode":null,"limit":6,"context":null}}}"#;
+    let mut request: Request = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&request).unwrap(), old);
+    if let RequestMessage::Query(query) = &mut request.message {
+        query.settings.insert("precision".into(), Value::Integer(12));
+    }
+    assert!(request.validate().is_ok());
+    let encoded = serde_json::to_string(&request).unwrap();
+    assert!(encoded.contains(r#""settings":{"precision":{"Integer":12}}"#));
+    assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), request);
 }

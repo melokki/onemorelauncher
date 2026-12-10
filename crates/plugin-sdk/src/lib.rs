@@ -5,5 +5,6 @@
 pub mod framing;
 pub mod manifest;
 pub mod protocol;
+pub mod settings;
 
 pub const PROTOCOL_VERSION: u32 = 1;

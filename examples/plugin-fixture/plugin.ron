@@ -9,4 +9,10 @@
     lifecycle: OnDemand,
     capabilities: [ClipboardWrite, InvocationContext],
     activation: [Explicit],
+    settings: [
+        (id: "precision", label: "Example precision", description: "A test value echoed in the result subtitle.", kind: Integer(min: 1, max: 15), default: Integer(8)),
+        (id: "enabled", label: "Example toggle", kind: Boolean, default: Boolean(true)),
+        (id: "format", label: "Example format", kind: Select(options: ["short", "long"]), default: Text("short")),
+        (id: "label", label: "Example label", kind: Text(max_bytes: 64), default: Text("Fixture")),
+    ],
 )

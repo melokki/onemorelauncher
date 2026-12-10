@@ -38,3 +38,11 @@ Declarative preference schemas, registry metadata, installation, background even
 ## Development
 
 `just test-sdk` runs protocol/manifest contract tests. `just check`, `just test`, `just lint` and `just check-boundaries` remain the workspace gates. `cargo tree -p oml-plugin-sdk` shows its small dependency graph. No plugin is installed or executed by this batch.
+
+### Declarative settings extension (Batch 15)
+
+`Query.settings` is an optional map of effective typed non-secret values.
+The SDK defaults missing maps to empty and omits empty maps when encoding.
+See [plugin settings](plugin-settings.md) for the RON schema, JSON values,
+compatibility rules and limits. Settings-bearing plugins require the updated
+SDK. Settings-free peers retain their original wire representation.

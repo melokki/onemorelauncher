@@ -8,6 +8,7 @@ publish.workspace = true
 dev-tools = ["oml-platform/dev-tools", "oml-core/dev-tools"]
 
 [dependencies]
+oml-plugin-config.workspace = true
 oml-core.workspace = true
 oml-plugin-sdk.workspace = true
 oml-plugin-runtime.workspace = true

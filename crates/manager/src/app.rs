@@ -69,6 +69,7 @@ impl Connection {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    SelectPlugin(String), PluginSetting(String, String, String), PluginDefaults, SavePluginSettings,
     Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh,
     Refreshed(Box<Snapshot>), IpcFailed(String),
     Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
@@ -90,10 +91,13 @@ pub struct Snapshot {
     pub connection: Connection,
     pub login_entry: Result<bool, String>,
     pub installed: bool,
+    pub plugins: Result<Vec<crate::plugin_settings::Entry>, String>,
 }
 
 pub struct App {
     pub page: Page,
+    pub selected_plugin: Option<String>,
+    pub plugin_draft: crate::plugin_settings::Draft,
     #[cfg(feature = "dev-tools")] pub developer: crate::developer::State,
     pub theme: LauncherTheme,
     pub dark: LauncherTheme,
@@ -152,9 +156,9 @@ impl App {
         let dark = LauncherTheme::dark().expect("bundled theme tested");
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
-            page, theme: dark.clone(), dark, light,
+            page, selected_plugin: None, plugin_draft: Default::default(), theme: dark.clone(), dark, light,
             #[cfg(feature = "dev-tools")] developer: crate::developer::State::default(),
-            snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false },
+            snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false, plugins: Err("Not loaded".into()) },
             refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
             confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, start_launcher, finishing_onboarding: false, ipc_error: None, id,
         };
@@ -172,6 +176,33 @@ impl App {
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
             #[cfg(feature = "dev-tools")]
             Message::DeveloperFinished(benchmark, result) => self.developer.finish(benchmark, result),
+            Message::SelectPlugin(id) if !self.saving && !self.refreshing => {
+                self.selected_plugin = Some(id);
+                self.reset_plugin_draft();
+                self.notice = None;
+            }
+            Message::PluginSetting(plugin, id, value) if !self.saving && !self.refreshing && self.page == Page::Installed && self.selected_plugin.as_ref() == Some(&plugin) => {
+                if let Some(current) = self.plugin_draft.get_mut(&id) { *current = value; }
+            }
+            Message::PluginDefaults if !self.saving && !self.refreshing && self.page == Page::Installed => {
+                if let Some(entry) = self.plugin_entry() && let Ok(manifest) = &entry.manifest {
+                    let defaults = manifest.settings.iter().map(|field| (field.id.clone(), field.default.clone())).collect();
+                    self.plugin_draft = crate::plugin_settings::draft(&defaults);
+                }
+            }
+            Message::SavePluginSettings if !self.saving && !self.refreshing && self.page == Page::Installed => {
+                let Some(entry) = self.plugin_entry() else { return Task::none(); };
+                let (Ok(manifest), Ok(expected)) = (&entry.manifest, &entry.values) else { return Task::none(); };
+                match crate::plugin_settings::parse(manifest, &self.plugin_draft) {
+                    Ok(values) => {
+                        let (manifest, expected) = (manifest.clone(), expected.clone());
+                        self.saving = true;
+                        self.notice = None;
+                        return operation(move || crate::plugin_settings::save(&manifest, &expected, &values));
+                    }
+                    Err(error) => self.notice = Some(Err(error)),
+                }
+            }
             Message::Navigate(page) => { self.page = page; self.confirm_reset = false; }
             Message::Activate(page) => {
                 if page == Page::Discover && !self.saving { self.onboarding = None; }
@@ -263,6 +294,17 @@ impl App {
             self.theme_input = prefs.appearance.theme.clone();
         }
         self.snapshot = snapshot;
+        self.reset_plugin_draft();
+    }
+
+    pub fn plugin_entry(&self) -> Option<&crate::plugin_settings::Entry> {
+        let id = self.selected_plugin.as_ref()?;
+        self.snapshot.plugins.as_ref().ok()?.iter().find(|entry| &entry.id == id)
+    }
+
+    fn reset_plugin_draft(&mut self) {
+        self.plugin_draft = self.plugin_entry().and_then(|entry| entry.values.as_ref().ok())
+            .map(crate::plugin_settings::draft).unwrap_or_default();
     }
 
     fn edit(&mut self, edit: Edit) -> Task<Message> {
@@ -299,7 +341,7 @@ fn refresh() -> Task<Message> {
 }
 
 fn failed_snapshot(error: String) -> Snapshot {
-    Snapshot { preferences: None, theme: None, config_path: None, config_error: Some(error.clone()), connection: Connection::Unavailable(error), login_entry: Err("Unavailable".into()), installed: false }
+    Snapshot { preferences: None, theme: None, config_path: None, config_error: Some(error.clone()), connection: Connection::Unavailable(error), login_entry: Err("Unavailable".into()), installed: false, plugins: Err("Not loaded".into()) }
 }
 
 fn read_snapshot() -> Snapshot {
@@ -311,9 +353,10 @@ fn read_snapshot() -> Snapshot {
         Ok(status) => status,
         Err(error) => Connection::Unavailable(error.to_string()),
     };
-    let mut result = Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection, login_entry: crate::startup::registered().map_err(|e| e.to_string()), installed: crate::startup::installed() };
+    let mut result = Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection, login_entry: crate::startup::registered().map_err(|e| e.to_string()), installed: crate::startup::installed(), plugins: Err("Not loaded".into()) };
     match Paths::for_user() {
         Ok(paths) => {
+            result.plugins = crate::plugin_settings::inspect(&paths);
             result.config_path = Some(paths.preferences().display().to_string());
             match Preferences::load(&paths) {
                 Ok(prefs) => {

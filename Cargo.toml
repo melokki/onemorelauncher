@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/platform", "crates/launcher", "crates/config", "crates/ipc", "crates/design-system", "crates/manager", "crates/plugin-sdk", "crates/plugin-runtime"]
+members = ["crates/core", "crates/platform", "crates/launcher", "crates/config", "crates/ipc", "crates/design-system", "crates/manager", "crates/plugin-sdk", "crates/plugin-runtime", "crates/plugin-config"]
 default-members = ["crates/launcher"]
 resolver = "3"
 
@@ -17,6 +17,7 @@ serde_json = "1"
 semver = "1"
 oml-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
 oml-plugin-runtime = { path = "crates/plugin-runtime" }
+oml-plugin-config = { path = "crates/plugin-config" }
 oml-core = { path = "crates/core" }
 oml-platform = { path = "crates/platform" }
 iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "image-without-codecs", "thread-pool", "x11", "wayland"] }

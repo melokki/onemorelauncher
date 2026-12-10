@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let cancellation = Cancellation::default();
             // Explicit opt-in; no host-mediated effects or context are granted.
             let mut session = Session::start(&package, Approval { enabled: true, capabilities: vec![] }, Duration::from_secs(2), &cancellation)?;
-            let result = session.query(Query { text: text.clone(), mode: None, limit: 6, context: None }, &cancellation)?;
+            let result = session.query(Query { text: text.clone(), mode: None, limit: 6, context: None, settings: Default::default() }, &cancellation)?;
             for item in result.items { println!("{:?}", item.title); }
             session.shutdown()?;
         }

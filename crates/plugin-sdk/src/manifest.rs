@@ -20,6 +20,8 @@ pub struct Manifest {
     pub capabilities: Vec<Capability>,
     #[serde(default)]
     pub activation: Vec<Activation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<crate::settings::Setting>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +122,7 @@ impl Manifest {
                 return Err(invalid("prefix must be a lowercase ASCII token"));
             }
         }
+        crate::settings::validate_schema(&self.settings).map_err(invalid)?;
         Ok(())
     }
 }

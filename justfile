@@ -108,3 +108,7 @@ check-dev:
     cargo check --workspace --all-targets --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools
     cargo test --workspace --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools
     cargo clippy --workspace --all-targets --features one-more-launcher/dev-tools,one-more-launcher-manager/dev-tools -- -D warnings
+
+# Static schema and private settings persistence.
+test-plugin-settings:
+    cargo test -p oml-plugin-sdk -p oml-plugin-config

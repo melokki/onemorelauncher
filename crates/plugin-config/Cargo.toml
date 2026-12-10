@@ -1,0 +1,13 @@
+[package]
+name = "oml-plugin-config"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+oml-config.workspace = true
+oml-plugin-sdk.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

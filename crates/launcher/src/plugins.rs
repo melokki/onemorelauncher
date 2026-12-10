@@ -56,7 +56,7 @@ fn to_query(value: &PluginActivation) -> Query {
     let context = (value.cwd.is_some() || !value.arguments.is_empty()).then(|| InvocationContext {
         cwd: value.cwd.clone(), arguments: value.arguments.clone(),
     });
-    Query { text: value.query.clone(), mode: value.mode.clone(), limit: LIMIT, context }
+    Query { text: value.query.clone(), mode: value.mode.clone(), limit: LIMIT, context, settings: Default::default() }
 }
 
 pub fn parse_query(text: &str) -> Option<PluginActivation> {
@@ -94,12 +94,15 @@ fn query_task(paths: Paths, value: PluginActivation, generation: u64, cancel: Ca
             if to_query(&value).context.is_some() && !approval.capabilities.contains(&Capability::InvocationContext) {
                 return Err("Plugin has no invocation context grant".into());
             }
+            let settings = oml_plugin_config::load_settings(&paths, package.manifest()).map_err(|error| error.to_string())?;
+            let mut query = to_query(&value);
+            query.settings = settings.clone();
             let mut session = Session::start(&package, approval.clone(), TIMEOUT, &cancel).map_err(|error| error.to_string())?;
-            let batch = session.query(to_query(&value), &cancel).map_err(|error| error.to_string())?;
-            Ok((session, batch, package.manifest().clone(), approval))
+            let batch = session.query(query, &cancel).map_err(|error| error.to_string())?;
+            Ok((session, batch, package.manifest().clone(), approval, settings))
         })();
         match result {
-            Ok((mut session, batch, manifest, original_approval)) => {
+            Ok((mut session, batch, manifest, original_approval, settings)) => {
                 let (actions, inbox) = mpsc::sync_channel::<ActionRequest>(1);
                 let reply = PluginReply { items: batch.items, query_id: batch.query_id, actions };
                 if send.send(Ok(reply)).is_ok() && let Ok(action) = inbox.recv() {
@@ -109,6 +112,7 @@ fn query_task(paths: Paths, value: PluginActivation, generation: u64, cancel: Ca
                         .map_err(|error| error.to_string())
                         .and_then(|package| {
                             if package.manifest() != &manifest { return Err("Plugin manifest changed; query again".into()); }
+                            if oml_plugin_config::load_settings(&paths, package.manifest()).map_err(|error| error.to_string())? != settings { return Err("Plugin settings changed; query again".into()); }
                             let current = approval(&paths, &package)?;
                             if current.capabilities != original_approval.capabilities { return Err("Plugin grants changed; query again".into()); }
                             Ok(())

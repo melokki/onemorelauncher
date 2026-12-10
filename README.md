@@ -368,3 +368,11 @@ For optimized development builds use `just install-dev`. The **System → Develo
 page offers manual resource snapshots, live launcher timing counters, the existing
 synthetic search benchmark, and copyable reports. `just install-local` installs the
 ordinary version without developer UI or IPC. See [developer tools](docs/developer-tools.md).
+
+### Batch 15 — Declarative plugin settings
+
+Manager → Extensions → Installed inspects local plugin manifests and renders
+boolean, integer, select and text settings without running plugins. Settings
+are stored separately from package files and applied on the next explicit
+query. No plugins are installed or enabled automatically. See
+[plugin settings](docs/plugin-settings.md) and run `just test-plugin-settings`.

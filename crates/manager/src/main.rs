@@ -2,6 +2,7 @@
 mod developer;
 mod app;
 mod preferences;
+mod plugin_settings;
 mod startup;
 mod view;
 

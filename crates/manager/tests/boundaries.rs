@@ -18,7 +18,7 @@ fn contains_package(tree: &str, name: &str) -> bool {
 fn desktop_executables_have_independent_dependency_graphs() {
     let launcher = tree("one-more-launcher");
     let manager = tree("one-more-launcher-manager");
-    for common in ["oml-config", "oml-ipc", "oml-design-system"] {
+    for common in ["oml-config", "oml-ipc", "oml-design-system", "oml-plugin-config", "oml-plugin-sdk"] {
         assert!(contains_package(&launcher, common));
         assert!(contains_package(&manager, common));
     }
@@ -28,7 +28,7 @@ fn desktop_executables_have_independent_dependency_graphs() {
     for forbidden in ["one-more-launcher-manager", "oml-plugin-installer", "reqwest", "wgpu", "iced_wgpu"] {
         assert!(!contains_package(&launcher, forbidden), "resident dependency: {forbidden}");
     }
-    for forbidden in ["one-more-launcher", "oml-platform", "oml-core", "oml-plugin-sdk", "oml-plugin-runtime", "tray-icon", "global-hotkey", "wgpu", "iced_wgpu"] {
+    for forbidden in ["one-more-launcher", "oml-platform", "oml-core", "oml-plugin-runtime", "tray-icon", "global-hotkey", "wgpu", "iced_wgpu"] {
         assert!(!contains_package(&manager, forbidden), "manager dependency: {forbidden}");
     }
 }
