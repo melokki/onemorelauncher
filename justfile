@@ -70,3 +70,11 @@ bench-manager *args:
 # Assert the resident launcher and the on-demand Manager stay independent.
 check-boundaries:
     cargo test -p one-more-launcher-manager --test boundaries
+
+# Local development installation, with stable paths for desktop login startup.
+# Quit BOTH installed and development instances before replacing binaries.
+install-local: build
+    install -d "$HOME/.local/bin"
+    install -m 755 target/release/one-more-launcher "$HOME/.local/bin/one-more-launcher"
+    install -m 755 target/release/one-more-launcher-manager "$HOME/.local/bin/one-more-launcher-manager"
+    @echo 'Installed. Open ~/.local/bin/one-more-launcher-manager to complete setup.'

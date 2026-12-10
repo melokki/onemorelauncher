@@ -11,11 +11,15 @@ pub enum Edit {
     Ranking(bool),
     Theme(String),
     Shortcut(String),
+    Login(bool),
+    CompleteOnboarding,
 }
 
 impl Edit {
     fn apply(self, prefs: &mut Preferences) {
         match self {
+            Self::Login(value) => prefs.general.launch_at_login = value,
+            Self::CompleteOnboarding => prefs.general.onboarding_completed = true,
             Self::Tray(value) => prefs.general.show_tray_icon = value,
             Self::Dismiss(value) => prefs.general.dismiss_on_focus_loss = value,
             Self::Ranking(value) => prefs.search.personalized_ranking = value,
@@ -27,6 +31,9 @@ impl Edit {
 
 pub fn save(expected: &Preferences, edit: Edit) -> Result<String, String> {
     let paths = Paths::for_user().map_err(|e| e.to_string())?;
+    if matches!(&edit, Edit::Login(_) | Edit::CompleteOnboarding) {
+        return save_manager_preference(&paths, expected, edit);
+    }
     let endpoint = Endpoint::for_user().map_err(|e| e.to_string())?;
     let connected = match endpoint.acquire(false).map_err(|e| e.to_string())? {
         Instance::Existing => true,
@@ -54,6 +61,30 @@ pub fn save(expected: &Preferences, edit: Edit) -> Result<String, String> {
             }
         }
     })
+}
+
+/// These two fields are owned by Manager, and have no live daemon behaviour.
+fn save_manager_preference(paths: &Paths, expected: &Preferences, edit: Edit) -> Result<String, String> {
+    let current = Preferences::load(paths).map_err(|e| e.to_string())?;
+    if &current != expected { return Err("Settings changed outside Manager. Review the refreshed values and try again.".into()); }
+    let mut next = current.clone();
+    let login = match &edit { Edit::Login(value) => Some(*value), _ => None };
+    edit.apply(&mut next);
+    next.validate().map_err(|e| e.to_string())?;
+    if let Some(enabled) = login {
+        let previous = crate::startup::registered().map_err(|e| e.to_string())?;
+        crate::startup::set_registered(enabled).map_err(|e| e.to_string())?;
+        if let Err(error) = next.save(paths) {
+            // Revert our login entry if persistence fails. Never claim success on partial failure.
+            if let Err(rollback) = crate::startup::set_registered(previous) {
+                return Err(format!("Settings save failed: {error}; login entry rollback failed: {rollback}. Review startup settings."));
+            }
+            return Err(format!("Settings save failed: {error}. Previous login entry restored."));
+        }
+        return Ok(if enabled { "Login entry created. Applies at your next sign-in, subject to desktop permissions." } else { "Login entry removed. The current launcher keeps running." }.into());
+    }
+    next.save(paths).map_err(|e| e.to_string())?;
+    Ok("Setup complete. You can replay it from General settings.".into())
 }
 
 fn transact(paths: &Paths, expected: &Preferences, next: &Preferences,
@@ -112,6 +143,21 @@ mod tests {
     }
     impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0.config); } }
 
+    #[test]
+    fn completing_onboarding_preserves_existing_preferences() {
+        let t = Temp::new();
+        let mut old = Preferences::initialize(&t.0).unwrap();
+        old.appearance.theme = "forgejo-light".into();
+        old.search.personalized_ranking = false;
+        old.save(&t.0).unwrap();
+        assert!(save_manager_preference(&t.0, &old, Edit::CompleteOnboarding).is_ok());
+        let mut expected = old.clone();
+        expected.general.onboarding_completed = true;
+        assert_eq!(Preferences::load(&t.0).unwrap(), expected);
+        assert!(save_manager_preference(&t.0, &old, Edit::CompleteOnboarding).is_err());
+        assert!(save_manager_preference(&t.0, &expected, Edit::CompleteOnboarding).is_ok());
+        assert_eq!(Preferences::load(&t.0).unwrap(), expected);
+    }
     #[test]
     fn rejected_change_restores_previous_bytes() {
         let t = Temp::new();

@@ -69,6 +69,7 @@ pub enum Message {
     Refreshed(Box<Snapshot>), IpcFailed(String),
     Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
     ConfirmReset, CancelReset, ResetHistory,
+    StartLauncher, StartOnboarding, OnboardingNext, OnboardingBack, FinishOnboarding,
     Saved(Box<Snapshot>, Result<String, String>),
 }
 
@@ -79,6 +80,8 @@ pub struct Snapshot {
     pub config_path: Option<String>,
     pub config_error: Option<String>,
     pub connection: Connection,
+    pub login_entry: Result<bool, String>,
+    pub installed: bool,
 }
 
 pub struct App {
@@ -94,6 +97,9 @@ pub struct App {
     pub confirm_reset: bool,
     pub notice: Option<Result<String, String>>,
     close_pending: bool,
+    pub onboarding: Option<usize>,
+    first_refresh: bool,
+    finishing_onboarding: bool,
     pub ipc_error: Option<String>,
     id: window::Id,
 }
@@ -137,9 +143,9 @@ impl App {
         let light = LauncherTheme::light().expect("bundled theme tested");
         let mut app = Self {
             page, theme: dark.clone(), dark, light,
-            snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking },
+            snapshot: Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection: Connection::Checking, login_entry: Err("Checking…".into()), installed: false },
             refreshing: true, saving: false, shortcut_input: String::new(), theme_input: String::new(),
-            confirm_reset: false, notice: None, close_pending: false, ipc_error: None, id,
+            confirm_reset: false, notice: None, close_pending: false, onboarding: None, first_refresh: true, finishing_onboarding: false, ipc_error: None, id,
         };
         if let Err(error) = worker { app.ipc_error = Some(error.to_string()); }
         (app, Task::batch([Task::run(receiver, std::convert::identity), open.map(Message::Opened), refresh()]))
@@ -149,6 +155,7 @@ impl App {
         match message {
             Message::Navigate(page) => { self.page = page; self.confirm_reset = false; }
             Message::Activate(page) => {
+                if page == Page::Discover && !self.saving { self.onboarding = None; }
                 self.page = page;
                 self.confirm_reset = false;
                 return Task::batch([window::minimize(self.id, false), window::gain_focus(self.id)]);
@@ -166,8 +173,32 @@ impl App {
             Message::Refreshed(snapshot) => {
                 self.refreshing = false;
                 self.install_snapshot(*snapshot);
+                if self.first_refresh {
+                    self.first_refresh = false;
+                    if self.page == Page::General && self.snapshot.preferences.as_ref().is_some_and(|p| !p.general.onboarding_completed) && self.snapshot.config_error.is_none() {
+                        self.onboarding = Some(0);
+                    }
+                }
             }
             Message::IpcFailed(error) => self.ipc_error = Some(error),
+            Message::StartLauncher if !self.refreshing && !self.saving && matches!(&self.snapshot.connection, Connection::Offline) => {
+                self.saving = true;
+                self.notice = None;
+                return operation(crate::startup::start_now);
+            }
+            Message::StartOnboarding if self.editable() => { self.onboarding = Some(0); self.notice = None; }
+            Message::OnboardingNext if !self.saving && !self.refreshing => {
+                self.onboarding = self.onboarding.map(|n| (n + 1).min(3));
+                self.notice = None;
+            }
+            Message::OnboardingBack if !self.saving && !self.refreshing => {
+                self.onboarding = self.onboarding.map(|n| n.saturating_sub(1));
+                self.notice = None;
+            }
+            Message::FinishOnboarding if self.editable() && self.onboarding.is_some() => {
+                self.finishing_onboarding = true;
+                return self.edit(Edit::CompleteOnboarding);
+            }
             Message::Edit(edit) => return self.edit(edit),
             Message::ShortcutInput(value) if self.editable() => self.shortcut_input = value,
             Message::ThemeInput(value) if self.editable() => self.theme_input = value,
@@ -183,6 +214,10 @@ impl App {
             }
             Message::Saved(snapshot, result) => {
                 self.saving = false;
+                if self.finishing_onboarding {
+                    self.finishing_onboarding = false;
+                    if result.is_ok() { self.onboarding = None; self.page = Page::General; }
+                }
                 self.notice = Some(result);
                 self.install_snapshot(*snapshot);
                 if self.close_pending { return iced::exit(); }
@@ -239,7 +274,7 @@ fn refresh() -> Task<Message> {
 }
 
 fn failed_snapshot(error: String) -> Snapshot {
-    Snapshot { preferences: None, theme: None, config_path: None, config_error: Some(error.clone()), connection: Connection::Unavailable(error) }
+    Snapshot { preferences: None, theme: None, config_path: None, config_error: Some(error.clone()), connection: Connection::Unavailable(error), login_entry: Err("Unavailable".into()), installed: false }
 }
 
 fn read_snapshot() -> Snapshot {
@@ -251,7 +286,7 @@ fn read_snapshot() -> Snapshot {
         Ok(status) => status,
         Err(error) => Connection::Unavailable(error.to_string()),
     };
-    let mut result = Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection };
+    let mut result = Snapshot { preferences: None, theme: None, config_path: None, config_error: None, connection, login_entry: crate::startup::registered().map_err(|e| e.to_string()), installed: crate::startup::installed() };
     match Paths::for_user() {
         Ok(paths) => {
             result.config_path = Some(paths.preferences().display().to_string());

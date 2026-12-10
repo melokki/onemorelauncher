@@ -7,6 +7,7 @@ use oml_design_system::{Palette, metrics as m};
 
 pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
     let p = app.theme.palette;
+    if let Some(step) = app.onboarding { return onboarding(app, step, p); }
     let area = app.page.area();
     let mut tabs = row![].spacing(m::SMALL).align_y(Alignment::Center);
     for item in Area::ALL {
@@ -64,7 +65,6 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
 fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
     let prefs = app.snapshot.preferences.as_ref();
     let shortcut = prefs.map_or("Unavailable", |prefs| prefs.shortcuts.toggle_launcher.as_str());
-    let flag = |value: Option<bool>| match value { Some(true) => "Enabled", Some(false) => "Disabled", None => "Unavailable" };
     let editable = app.editable();
     let connected = matches!(&app.snapshot.connection, Connection::Connected);
     let layout = match app.page {
@@ -72,12 +72,15 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             description("A small utility that fits naturally into your workflow.", p),
             shortcut_panel(shortcut, p, true),
             section("Desktop integration", p),
-            preference("Launch at login", "Automatic startup arrives with onboarding (Batch 10).", flag(prefs.map(|v| v.general.launch_at_login)), p),
+            login_controls(app, p),
+            if matches!(&app.snapshot.connection, Connection::Offline) { action("Start launcher", Message::StartLauncher, editable, p) } else { description(app.snapshot.connection.label(), p) },
             divider(p),
             switch("Menu bar / tray icon", "Quick access to the launcher and Manager. You can reopen Manager from the CLI when hidden.", prefs.is_some_and(|v| v.general.show_tray_icon), editable, Edit::Tray, p),
             section("Behaviour", p),
             switch("Dismiss on focus loss", "Close search when switching applications.", prefs.is_some_and(|v| v.general.dismiss_on_focus_loss), editable, Edit::Dismiss, p),
             description("Changes are saved automatically and applied to the running launcher.", p),
+            divider(p),
+            action("Replay setup", Message::StartOnboarding, editable, p),
         ],
         Page::Appearance => {
             let selected = prefs.map_or("Unavailable", |v| v.appearance.theme.as_str());
@@ -142,6 +145,73 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
             preference("Interface", "Rust native desktop application", "Iced / tiny-skia", p), divider(p), description("The Manager is a separate executable and terminates when its window is closed.", p)],
     };
     layout.spacing(16).width(Length::Fill).into()
+}
+
+fn login_controls(app: &App, p: Palette) -> Element<'_, Message> {
+    let saved = app.snapshot.preferences.as_ref().is_some_and(|v| v.general.launch_at_login);
+    let mut content = column![switch("Launch at login", "Start only the launcher, hidden, at your next desktop sign-in.", saved,
+        app.editable() && app.snapshot.login_entry.is_ok() && (saved || app.snapshot.installed), Edit::Login, p)];
+    if !app.snapshot.installed { content = content.push(description("For login startup, install both binaries with just install-local first.", p)); }
+    match &app.snapshot.login_entry {
+        Ok(actual) if *actual != saved => {
+            content = content.push(description("Saved preference and login entry differ. Review or repair the entry.", p))
+                .push(action("Repair login entry", Message::Edit(Edit::Login(saved)), app.editable() && (!saved || app.snapshot.installed), p));
+        }
+        Ok(true) => { content = content.push(description("Login entry present. OS permission and next-login execution are not verified.", p)); }
+        Ok(false) => {}
+        Err(error) => { content = content.push(text(error.as_str()).size(m::CAPTION).color(p.warning)); }
+    }
+    content.spacing(8).into()
+}
+
+fn onboarding(app: &App, step: usize, p: Palette) -> Element<'_, Message> {
+    let ready = app.editable();
+    let connected = matches!(&app.snapshot.connection, Connection::Connected);
+    let shortcut = app.snapshot.preferences.as_ref().map_or("Unavailable", |v| v.shortcuts.toggle_launcher.as_str());
+    let header = row![text("»").size(30).color(p.accent_bright), text("One More Launcher").size(17), text("").width(Length::Fill),
+        action("Refresh", Message::Refresh, !app.saving && !app.refreshing, p),
+        action("Skip setup", Message::FinishOnboarding, ready, p)].spacing(12).align_y(Alignment::Center).padding([12, 24]);
+    let body = match step {
+        0 => column![text("Everything starts here.").size(32).color(p.foreground),
+            description("A fast, quiet launcher for the things you do every day.", p),
+            container(column![text("»").size(64).color(p.accent_bright), text("Lightweight · Local-first · Extensible").size(18),
+                description("No account. No mandatory plugins. Your preferences stay on your computer.", p)].spacing(12)).padding(24).width(Length::Fill).style(move |_| p.surface_panel()),
+            description("Choose a shortcut, a theme and whether to start at login. You can skip or replay setup at any time. Changes are saved as you make them.", p)],
+        1 => {
+            let mut body = column![text("One shortcut away.").size(32), description("Choose how to summon your launcher.", p), shortcut_panel(shortcut, p, false)];
+            if cfg!(target_os = "macos") {
+                let mut input = text_input("ctrl+shift+space", &app.shortcut_input).padding(10).style(move |_, status| p.input(status));
+                if ready && connected { input = input.on_input(Message::ShortcutInput); }
+                body = body.push(row![input, action("Apply shortcut", Message::SaveShortcut, ready && connected && app.shortcut_input.as_str() != shortcut, p)].spacing(8));
+            } else {
+                body = body.push(description("On Linux, set your global shortcut in desktop settings to ~/.local/bin/one-more-launcher toggle (use the absolute path).", p));
+            }
+            if matches!(&app.snapshot.connection, Connection::Offline) {
+                body = body.push(action("Start launcher", Message::StartLauncher, ready, p));
+            }
+            body.push(description(app.snapshot.connection.label(), p))
+        }
+        2 => {
+            let selected = app.snapshot.preferences.as_ref().map_or("", |v| v.appearance.theme.as_str());
+            column![text("Make yourself at home.").size(32), description("Choose a look that fits your desktop.", p),
+                row![theme_card(false, app.dark.palette, p, selected == "forgejo-dark", ready), theme_card(true, app.light.palette, p, selected == "forgejo-light", ready)].spacing(12),
+                description("You can add custom themes in Appearance settings later.", p)]
+        }
+        _ => column![text("Ready when you are.").size(32), description("Keep the launcher ready, without keeping Manager open.", p), login_controls(app, p), divider(p),
+            description("Extensions are optional. The marketplace will be available in a later release.", p),
+            if matches!(&app.snapshot.connection, Connection::Offline) { action("Start launcher", Message::StartLauncher, ready, p) } else { description(app.snapshot.connection.label(), p) }],
+    };
+    let mut body = body.spacing(20).padding(28).width(Length::Fill);
+    if let Some(result) = &app.notice {
+        let (message, color) = match result { Ok(message) => (message, p.success), Err(message) => (message, p.danger) };
+        body = body.push(text(message.as_str()).size(m::BODY).color(color));
+    }
+    if let Some(error) = &app.snapshot.config_error { body = body.push(text(error.as_str()).color(p.danger)); }
+    let footer = row![action("Back", Message::OnboardingBack, ready && step > 0, p), text("").width(Length::Fill),
+        text(format!("{} / 4", step + 1)).color(p.muted), text("").width(Length::Fill),
+        if step == 3 { action("Finish setup", Message::FinishOnboarding, ready, p) } else { action("Continue", Message::OnboardingNext, ready, p) }].spacing(12).align_y(Alignment::Center).padding([12, 24]);
+    container(column![header, divider(p), scrollable(body).height(Length::Fill), divider(p), footer].height(Length::Fill))
+        .height(Length::Fill).width(Length::Fill).style(move |_| p.panel()).into()
 }
 
 fn nav(label: &'static str, selected: bool, action: Message, p: Palette) -> Element<'static, Message> {

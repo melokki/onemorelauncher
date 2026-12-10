@@ -305,3 +305,17 @@ The Search page includes a two-step confirmation for clearing usage history. The
 4. On macOS, assign an available alternative shortcut; verify the new shortcut opens search, the old one no longer does, and an invalid or occupied combination is rejected without replacing the working shortcut. Return to your preferred shortcut. On Linux, verify the external desktop shortcut still works.
 5. Clear usage history only if you intend to delete it. Confirm the reset and verify the result survives restart. Close Manager and confirm its process exits while launcher remains active. Test offline theme changes separately.
 6. Compare resident binary size and memory with Batch 7/8; run `just bench-search`. These are native smoke tests, not measurements supplied with this patch.
+
+### Batch 10 — Local setup and login startup
+
+Build and install both executables under a stable, user-owned path with `just install-local`. Quit both Manager and launcher first, including any running development instance. This is a local developer installation, not the final signed macOS application bundle or Linux package. No sudo is required. The recipe replaces the two named installed executables; it does not reset settings, themes, or usage history.
+
+Open `~/.local/bin/one-more-launcher-manager` to begin first-run setup. It appears on the first successful General settings load when `onboarding_completed` is false, including existing development installs. The four steps cover welcome, activation shortcut, theme and desktop login. Skip and Finish persist completion, and General > Replay setup is available later. Closing mid-setup does not mark completion; changes already made remain saved. Opening Marketplace directly does not force onboarding. The daemon never automatically opens onboarding at desktop login.
+
+Use the explicit Start launcher button to start the hidden companion (or `~/.local/bin/one-more-launcher start` from a terminal for debugging). The manager can be closed afterward. Linux global activation still requires a desktop shortcut pointing to the absolute installed executable path with the `toggle` argument. macOS shortcut editing requires a responsive launcher.
+
+Launch at login creates a per-user entry for the installed launcher only: `~/Library/LaunchAgents/local.one-more-launcher.plist` on macOS, or `${XDG_CONFIG_HOME:-$HOME/.config}/autostart/one-more-launcher.desktop` on Linux. No KeepAlive, immediate launchctl bootstrap, root access, or Manager autostart. Removal takes effect at the next sign-in and does not kill the running daemon. OS-level permission and actual startup are not verified merely by entry presence. An externally modified entry is reported and never overwritten/deleted; review it manually. The Linux backend deliberately rejects unusual executable path characters rather than misquoting them.
+
+The Manager owns the two setup-only preferences; it does not need to reload the daemon to change them. Entry changes are rolled back if preference saving fails where possible. If saved state and entry diverge, General shows a repair action. External concurrent edits and OS-level startup restrictions are not fully transactional.
+
+Before removing a local installation, disable launch at login in Manager, close Manager, quit the launcher, then remove the two installed binaries. Configuration is retained. Test next-login behaviour on the actual desktop; Linux desktop support and macOS Login Items permissions may affect startup.

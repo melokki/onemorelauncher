@@ -1,5 +1,6 @@
 mod app;
 mod preferences;
+mod startup;
 mod view;
 
 use oml_ipc::{Command, ipc::{Endpoint, Instance}};
