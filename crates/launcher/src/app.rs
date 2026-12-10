@@ -151,7 +151,7 @@ impl App {
                             return Reply::from(sender.try_send(Message::PluginOpen(activation)).is_ok());
                         }
                     };
-                    if matches!(command, Command::ShowSettings | Command::ShowMarketplace) {
+                    if matches!(command, Command::ShowSettings | Command::ShowMarketplace | Command::ShowAbout) {
                         return Reply::Rejected;
                     }
                     if matches!(command, Command::ReloadConfig | Command::ApplyPreferences | Command::ResetHistory | Command::ClearUsageHistory) {
@@ -393,9 +393,16 @@ impl App {
             move |result| Message::IconLoaded(path, started.elapsed(), result))
     }
 
+    fn active_shortcut(&self) -> Option<&str> {
+        #[cfg(target_os = "macos")]
+        { self.hotkey.as_ref().and_then(oml_platform::Hotkey::shortcut) }
+        #[cfg(not(target_os = "macos"))]
+        { None }
+    }
+
     fn sync_tray(&mut self, enabled: bool) -> Result<(), String> {
         if enabled && self.tray.is_none() {
-            self.tray = Some(tray::create().map_err(|error| error.to_string())?);
+            self.tray = Some(tray::create(self.active_shortcut()).map_err(|error| error.to_string())?);
             if self.metrics { println!("[metrics] native tray created"); }
         } else if !enabled && self.tray.take().is_some() && self.metrics {
             println!("[metrics] native tray removed");
@@ -417,7 +424,7 @@ impl App {
             let theme = LauncherTheme::from_preference(&prefs.appearance.theme)?;
             // Stage fallible native changes before committing any live state.
             let new_tray = if prefs.general.show_tray_icon && self.tray.is_none() {
-                Some(tray::create().map_err(|error| error.to_string())?)
+                Some(tray::create(self.active_shortcut()).map_err(|error| error.to_string())?)
             } else { None };
             #[cfg(target_os = "macos")]
             if prefs.shortcuts != self.preferences.shortcuts {
@@ -429,6 +436,8 @@ impl App {
             }
             if !prefs.general.show_tray_icon { self.tray = None; }
             if let Some(new_tray) = new_tray { self.tray = Some(new_tray); }
+            #[cfg(target_os = "macos")]
+            if let Some(tray) = &self.tray { tray.set_shortcut(self.active_shortcut()); }
             if !prefs.search.personalized_ranking { self.record_pending_launch = false; }
             self.search.set_personalized_ranking(prefs.search.personalized_ranking);
             self.theme = theme;
@@ -530,10 +539,6 @@ impl App {
             }
             Message::TrayAction(action) if self.tray.is_some() => match action {
                 tray::Action::Launcher(command) => self.update_inner(Message::Command(command)),
-                tray::Action::Reload => {
-                    self.reload_preferences();
-                    Task::none()
-                }
                 tray::Action::Manager(page) => {
                     let dismiss = self.dismiss();
                     let launch = background("oml-manager", move || manager::open(page).map_err(|error| error.to_string()), Message::ManagerFinished);

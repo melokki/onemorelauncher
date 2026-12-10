@@ -81,7 +81,7 @@ pub enum Message {
     PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
     RequestPluginChange(String, Change), ConfirmPluginChange(String, Change),
     SelectPlugin(String), PluginSetting(String, String, String), PluginTextInput(String, String, String), PluginDefaults, SavePluginSettings, DiscardPluginDraft,
-    Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh,
+    Navigate(Page), Activate(Page), Opened(window::Id), Closed(window::Id), Refresh, ReloadConfiguration,
     Refreshed(Box<Snapshot>), IpcFailed(String),
     Edit(Edit), ShortcutInput(String), ThemeInput(String), SaveShortcut, SaveTheme,
     ConfirmReset, CancelReset, ResetHistory,
@@ -175,6 +175,7 @@ impl App {
                     Command::Quit => return Reply::from(sender.try_send(Message::Quit).is_ok()),
                     Command::ShowSettings => Page::General,
                     Command::ShowMarketplace => Page::Discover,
+                    Command::ShowAbout => Page::About,
                     _ => return Reply::Rejected,
                 };
                 Reply::from(sender.try_send(Message::Activate(page)).is_ok())
@@ -459,6 +460,14 @@ impl App {
                     if let Some(cancel) = &self.marketplace_cancel { cancel.store(true, Ordering::Release); }
                 }
                 else { return iced::exit(); }
+            }
+            Message::ReloadConfiguration if !self.refreshing && !self.saving && matches!(&self.snapshot.connection, Connection::Connected) => {
+                self.saving = true;
+                self.notice = None;
+                return operation(|| {
+                    Endpoint::for_user().and_then(|endpoint| endpoint.send(Command::ReloadConfig)).map_err(|error| error.to_string())?;
+                    Ok("Configuration reloaded.".into())
+                });
             }
             Message::Refresh if !self.refreshing && !self.saving => {
                 self.refreshing = true;

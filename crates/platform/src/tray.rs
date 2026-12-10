@@ -2,14 +2,29 @@
 //! live on the GUI thread; callbacks only send small, typed events to Iced.
 use crate::{Command, manager::{self, Page}};
 use std::sync::Arc;
-pub use tray_icon::TrayIcon;
+pub struct TrayIcon {
+    _native: tray_icon::TrayIcon,
+    #[cfg(target_os = "macos")]
+    open: MenuItem,
+}
+
+#[cfg(target_os = "macos")]
+impl TrayIcon {
+    pub fn set_shortcut(&self, shortcut: Option<&str>) {
+        self.open.set_text(open_label(shortcut));
+    }
+}
+
+// A label only, not a second accelerator registration.
+fn open_label(shortcut: Option<&str>) -> String {
+    shortcut.map_or_else(|| "Open Launcher".into(), |key| format!("Open Launcher ({key})"))
+}
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent, menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Launcher(Command),
     Manager(Page),
-    Reload,
 }
 
 fn action_for_id(id: &str) -> Option<Action> {
@@ -17,7 +32,7 @@ fn action_for_id(id: &str) -> Option<Action> {
         "oml.open" => Some(Action::Launcher(Command::Open)),
         "oml.settings" => Some(Action::Manager(Page::Settings)),
         "oml.marketplace" => Some(Action::Manager(Page::Marketplace)),
-        "oml.reload" => Some(Action::Reload),
+        "oml.about" => Some(Action::Manager(Page::About)),
         "oml.quit" => Some(Action::Launcher(Command::Quit)),
         _ => None,
     }
@@ -52,23 +67,23 @@ fn pixels() -> Result<Vec<u8>, image::ImageError> {
 }
 
 /// Call only after Iced's event loop has started. Dropping removes the icon.
-pub fn create() -> Result<TrayIcon, Box<dyn std::error::Error>> {
+pub fn create(shortcut: Option<&str>) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
-    let header = MenuItem::new(format!("One More Launcher {}", env!("CARGO_PKG_VERSION")), false, None);
-    let open = MenuItem::with_id("oml.open", "Open Launcher", true, None);
+    let header = MenuItem::new("One More Launcher", false, None);
+    let open = MenuItem::with_id("oml.open", open_label(shortcut), true, None);
     let manager_available = manager::executable().is_ok();
-    let settings = MenuItem::with_id("oml.settings", if manager_available { "Settings…" } else { "Settings (Manager not installed)" }, manager_available, None);
-    let marketplace = MenuItem::with_id("oml.marketplace", if manager_available { "Marketplace…" } else { "Marketplace (Manager not installed)" }, manager_available, None);
-    let reload = MenuItem::with_id("oml.reload", "Reload Configuration", true, None);
+    let settings = MenuItem::with_id("oml.settings", if manager_available { "Preferences…" } else { "Preferences (Manager not installed)" }, manager_available, None);
+    let marketplace = MenuItem::with_id("oml.marketplace", if manager_available { "Extensions…" } else { "Extensions (Manager not installed)" }, manager_available, None);
+    let about = MenuItem::with_id("oml.about", "About One More Launcher", manager_available, None);
     let quit = MenuItem::with_id("oml.quit", "Quit One More Launcher", true, None);
-    menu.append_items(&[&header, &PredefinedMenuItem::separator(), &open, &settings, &marketplace, &PredefinedMenuItem::separator(), &reload, &quit])?;
+    menu.append_items(&[&header, &PredefinedMenuItem::separator(), &open, &settings, &marketplace, &PredefinedMenuItem::separator(), &about, &PredefinedMenuItem::separator(), &quit])?;
     let icon = Icon::from_rgba(pixels()?, 32, 32)?;
     let builder = TrayIconBuilder::new().with_tooltip("One More Launcher").with_menu(Box::new(menu));
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icon).with_autosave_name("one-more-launcher");
     #[cfg(target_os = "linux")]
     let builder = builder.with_icon(icon);
-    Ok(builder.build()?)
+    Ok(TrayIcon { _native: builder.build()?, #[cfg(target_os = "macos")] open })
 }
 
 #[cfg(target_os = "macos")]
@@ -92,7 +107,10 @@ mod tests {
         assert_eq!(action_for_id("oml.open"), Some(Action::Launcher(Command::Open)));
         assert_eq!(action_for_id("oml.settings"), Some(Action::Manager(Page::Settings)));
         assert_eq!(action_for_id("oml.marketplace"), Some(Action::Manager(Page::Marketplace)));
-        assert_eq!(action_for_id("oml.reload"), Some(Action::Reload));
+        assert_eq!(action_for_id("oml.about"), Some(Action::Manager(Page::About)));
+        assert_eq!(action_for_id("oml.reload"), None);
+        assert_eq!(open_label(None), "Open Launcher");
+        assert_eq!(open_label(Some("ctrl+shift+space")), "Open Launcher (ctrl+shift+space)");
         assert_eq!(action_for_id("oml.quit"), Some(Action::Launcher(Command::Quit)));
         assert_eq!(action_for_id("unknown"), None);
     }
@@ -103,6 +121,12 @@ mod tests {
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert!(rgba.chunks_exact(4).any(|p| p[3] == 255));
         assert!(rgba.chunks_exact(4).any(|p| p[3] == 0));
+        // The frame and the center opening remain legible as a template mask.
+        let alpha = |x: usize, y: usize| rgba[(y * 32 + x) * 4 + 3];
+        assert_eq!(alpha(16, 3), 255);
+        assert_eq!(alpha(16, 28), 255);
+        assert_eq!(alpha(16, 16), 0);
+        assert_eq!(alpha(0, 0), 0);
         let visible: Vec<_> = rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 0).map(|(i, _)| (i % 32, i / 32)).collect();
         assert_eq!(visible.iter().map(|(x, _)| *x).min().unwrap() + visible.iter().map(|(x, _)| *x).max().unwrap(), 31);
         assert_eq!(visible.iter().map(|(_, y)| *y).min().unwrap() + visible.iter().map(|(_, y)| *y).max().unwrap(), 31);

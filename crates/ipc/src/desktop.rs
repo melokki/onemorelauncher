@@ -7,18 +7,27 @@ const LAUNCHER_APP: &str = "One More Launcher.app";
 const MANAGER_APP: &str = "One More Launcher Manager.app";
 
 pub fn companion(executable: &Path, target: &str) -> PathBuf {
-    let (own_app, target_app) = if target == MANAGER {
-        (LAUNCHER_APP, MANAGER_APP)
-    } else {
-        (MANAGER_APP, LAUNCHER_APP)
-    };
-    if let Some(bundle) = executable.parent().and_then(Path::parent).and_then(Path::parent)
-        && bundle.file_name().is_some_and(|name| name == own_app)
+    if let Some(contents) = executable.parent().and_then(Path::parent)
         && executable.parent().and_then(Path::file_name).is_some_and(|name| name == "MacOS")
-        && executable.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|name| name == "Contents")
-        && let Some(parent) = bundle.parent()
+        && contents.file_name().is_some_and(|name| name == "Contents")
+        && let Some(bundle) = contents.parent()
     {
-        return parent.join(target_app).join("Contents/MacOS").join(target);
+        if target == MANAGER && bundle.file_name().is_some_and(|name| name == LAUNCHER_APP) {
+            return contents.join("Helpers").join(MANAGER_APP).join("Contents/MacOS").join(target);
+        }
+        if target == LAUNCHER && bundle.file_name().is_some_and(|name| name == MANAGER_APP)
+            && let Some(parent) = bundle.parent()
+        {
+            if parent.file_name().is_some_and(|name| name == "Helpers")
+                && let Some(outer_contents) = parent.parent()
+                && outer_contents.file_name().is_some_and(|name| name == "Contents")
+                && outer_contents.parent().and_then(Path::file_name).is_some_and(|name| name == LAUNCHER_APP)
+            {
+                return outer_contents.join("MacOS").join(target);
+            }
+            // Legacy standalone Manager can still resolve the launcher during migration.
+            return parent.join(LAUNCHER_APP).join("Contents/MacOS").join(target);
+        }
     }
     executable.with_file_name(target)
 }
@@ -32,10 +41,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn separate_bundles_resolve_each_other() {
+    fn embedded_bundle_resolves_each_companion() {
         let launcher = Path::new("/home/a/Applications/One More Launcher.app/Contents/MacOS/one-more-launcher");
-        let manager = Path::new("/home/a/Applications/One More Launcher Manager.app/Contents/MacOS/one-more-launcher-manager");
+        let manager = Path::new("/home/a/Applications/One More Launcher.app/Contents/Helpers/One More Launcher Manager.app/Contents/MacOS/one-more-launcher-manager");
         assert_eq!(companion(launcher, MANAGER), manager);
+        assert_eq!(companion(manager, LAUNCHER), launcher);
+    }
+
+    #[test]
+    fn legacy_standalone_manager_can_find_launcher() {
+        let manager = Path::new("/home/a/Applications/One More Launcher Manager.app/Contents/MacOS/one-more-launcher-manager");
+        let launcher = Path::new("/home/a/Applications/One More Launcher.app/Contents/MacOS/one-more-launcher");
         assert_eq!(companion(manager, LAUNCHER), launcher);
     }
 

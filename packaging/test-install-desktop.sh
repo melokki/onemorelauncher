@@ -45,9 +45,10 @@ install_test
 bin=$HOME/.local/bin
 desktop=$XDG_DATA_HOME/applications/local.one-more-launcher.desktop
 [ -x "$bin/$launcher" ] && [ -x "$bin/$manager" ]
-grep -Fx "Exec=\"$bin/$manager\"" "$desktop"
+grep -Fx "Exec=\"$bin/$launcher\" settings" "$desktop"
+grep -Fx "Exec=\"$bin/$launcher\" marketplace" "$desktop"
 grep -Fx "Exec=\"$bin/$launcher\" open" "$desktop"
-grep -Fx 'Name=One More Launcher Manager' "$desktop"
+grep -Fx 'Name=One More Launcher' "$desktop"
 icon=$XDG_DATA_HOME/applications/local.one-more-launcher.png
 [ -s "$icon" ]
 grep -Fx "Icon=$icon" "$desktop"
@@ -74,7 +75,8 @@ grep -q 'version 2' "$bin/$launcher"
 export TEST_PLATFORM=Darwin
 app=$HOME/Applications/One\ More\ Launcher.app
 macos=$app/Contents/MacOS
-manager_app=$HOME/Applications/One\ More\ Launcher\ Manager.app
+standalone=$HOME/Applications/One\ More\ Launcher\ Manager.app
+manager_app=$app/Contents/Helpers/One\ More\ Launcher\ Manager.app
 manager_macos=$manager_app/Contents/MacOS
 mkdir -p "$HOME/Library/LaunchAgents"
 printf 'unchanged mac login\n' > "$HOME/Library/LaunchAgents/local.one-more-launcher.plist"
@@ -82,6 +84,7 @@ install_test
 [ -L "$bin/$launcher" ] && [ -L "$bin/$manager" ]
 [ "$(readlink "$bin/$manager")" = "$manager_macos/$manager" ]
 [ -f "$app/Contents/Info.plist" ] && [ -f "$manager_app/Contents/Info.plist" ]
+[ ! -e "$standalone" ]
 grep -F '<key>LSUIElement</key><true/>' "$app/Contents/Info.plist"
 if grep -q LSUIElement "$manager_app/Contents/Info.plist"; then exit 1; fi
 grep -F '<key>CFBundleIdentifier</key><string>local.one-more-launcher</string>' "$app/Contents/Info.plist"
@@ -116,16 +119,30 @@ unset FAIL_PUBLICATION
 [ -L "$bin/$launcher" ] && [ -L "$bin/$manager" ]
 grep -q 'version 4' "$macos/$launcher"
 grep -q 'version 4' "$bin/$manager"
-# Reject a foreign Manager bundle without touching either app.
-mv "$manager_app" "$manager_app.saved"
-mkdir "$manager_app"
+# Simulate Batch 20.5 separate bundles and test migration with rollback.
+mv "$manager_app" "$standalone"
+rm "$bin/$manager"
+ln -s "$standalone/Contents/MacOS/$manager" "$bin/$manager"
+make_binaries 6
+export FAIL_PUBLICATION=yes
 expect_failure
-rmdir "$manager_app"
-mv "$manager_app.saved" "$manager_app"
+unset FAIL_PUBLICATION
+[ -d "$standalone" ] && [ ! -e "$manager_app" ]
+[ "$(readlink "$bin/$manager")" = "$standalone/Contents/MacOS/$manager" ]
+grep -q 'version 4' "$bin/$manager"
+install_test
+[ ! -e "$standalone" ] && [ -d "$manager_app" ]
+[ "$(readlink "$bin/$manager")" = "$manager_macos/$manager" ]
+grep -q 'version 6' "$bin/$manager"
+# Reject a foreign standalone Manager bundle without touching either app.
+mkdir "$standalone"
+expect_failure
+rmdir "$standalone"
+grep -q 'version 6' "$bin/$manager"
 # Reject unknown existing bundle without touching installed binaries.
 rm "$app/Contents/Resources/oml-local-install"
 expect_failure
-grep -q 'version 4' "$bin/$launcher"
+grep -q 'version 6' "$bin/$launcher"
 # Reject unexpected symlink even when it points at a real file.
 rm "$bin/$manager"
 ln -s "$release/$manager" "$bin/$manager"

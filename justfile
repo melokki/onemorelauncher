@@ -121,3 +121,7 @@ test-plugin-management:
 # Validate source catalogue parsing and cancellation without contacting GitHub.
 test-marketplace:
     cargo test -p one-more-launcher-manager marketplace::tests
+
+# Artwork authors only. Normal installs use the committed generated assets.
+render-branding:
+    sh packaging/render-branding.sh

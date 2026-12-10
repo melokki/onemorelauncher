@@ -6,6 +6,7 @@ use std::sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}};
 pub struct Hotkey {
     manager: GlobalHotKeyManager,
     key: Option<HotKey>,
+    shortcut: Option<String>,
     registered: Arc<AtomicBool>,
     active: Arc<AtomicU32>,
     down: Arc<AtomicBool>,
@@ -30,13 +31,15 @@ impl Hotkey {
                 _ => {}
             }
         }));
-        Ok(Self { manager, key: None, active, down, registered })
+        Ok(Self { manager, key: None, shortcut: None, active, down, registered })
     }
+
+    pub fn shortcut(&self) -> Option<&str> { self.shortcut.as_deref() }
 
     /// Register the replacement before releasing the working shortcut.
     pub fn replace(&mut self, shortcut: &str) -> Result<(), Box<dyn std::error::Error>> {
         let next = parse(shortcut)?;
-        if Some(next) == self.key { return Ok(()); }
+        if Some(next) == self.key { self.shortcut = Some(shortcut.to_owned()); return Ok(()); }
         self.manager.register(next)?;
         if let Some(previous) = self.key
             && let Err(error) = self.manager.unregister(previous) {
@@ -49,6 +52,7 @@ impl Hotkey {
         self.active.store(next.id(), Ordering::Release);
         self.registered.store(true, Ordering::Release);
         self.key = Some(next);
+        self.shortcut = Some(shortcut.to_owned());
         Ok(())
     }
 }

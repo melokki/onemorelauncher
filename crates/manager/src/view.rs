@@ -143,16 +143,22 @@ fn marketplace_dialog(app: &App, p: Palette) -> Option<Element<'_, Message>> {
         actions = actions.push(controls::control("Install disabled", Message::MarketplaceInstall(id.clone(), false), idle, Variant::Outline, controls::STANDARD, p))
             .push(controls::control("Build & enable", Message::MarketplaceInstall(id.clone(), true), idle && manifest.lifecycle != oml_plugin_sdk::manifest::Lifecycle::Background, Variant::Primary, controls::STANDARD, p));
     }
-    let mut details = column![text(title).size(20).color(p.foreground), text(version).size(m::CAPTION).color(p.muted), description(warning, p), divider(p), text("Requested permissions").size(m::BODY).color(p.foreground)].spacing(10);
-    if manifest.capabilities.is_empty() {
-        details = details.push(description("No host permissions requested.", p));
+    let mut details = column![text(title).size(20).color(p.foreground), text(version).size(m::CAPTION).color(p.muted), description(warning, p), divider(p)].spacing(10);
+    let no_new_grants = update && manifest.capabilities.iter().all(|capability| installed.and_then(|entry| entry.granted.as_ref()).is_some_and(|granted| granted.contains(capability)));
+    if no_new_grants {
+        details = details.push(text("No additional host permissions requested").size(m::BODY).color(p.foreground));
     } else {
-        for capability in &manifest.capabilities {
-            let existing = installed.and_then(|entry| entry.granted.as_ref()).is_some_and(|granted| granted.contains(capability));
-            details = details.push(row![text(components::permissions(std::slice::from_ref(capability))).size(m::BODY).color(p.foreground).width(Length::Fill), text(if existing { "Existing" } else { "Approval required" }).size(m::CAPTION).color(p.muted)].align_y(Alignment::Center));
+        details = details.push(text("Requested permissions").size(m::BODY).color(p.foreground));
+        if manifest.capabilities.is_empty() {
+            details = details.push(description("No host permissions requested.", p));
+        } else {
+            for capability in &manifest.capabilities {
+                let existing = installed.and_then(|entry| entry.granted.as_ref()).is_some_and(|granted| granted.contains(capability));
+                details = details.push(row![text(components::permissions(std::slice::from_ref(capability))).size(m::BODY).color(p.foreground).width(Length::Fill), text(if existing { "Existing" } else { "Approval required" }).size(m::CAPTION).color(p.muted)].align_y(Alignment::Center));
+            }
         }
+        if update { details = details.push(description("Additional permissions require approval before enabling the new version.", p)); }
     }
-    if update { details = details.push(description("Additional permissions require approval before enabling the new version.", p)); }
     details = details.push(description("Source builds run with your user permissions.", p)).push(divider(p)).push(actions);
     Some(confirmation_overlay(details, p))
 }
@@ -240,6 +246,7 @@ fn page_content(app: &App, p: Palette) -> Element<'_, Message> {
                 preference("Renderer", "Shared software-rendered interface", "tiny-skia", p), divider(p),
                 preference("Manager PID", "Separate on-demand process", std::process::id().to_string(), p), divider(p),
                 section("Configuration", p), text(app.snapshot.config_path.as_deref().unwrap_or("Unavailable")).size(m::BODY).color(p.muted),
+                action("Reload configuration", Message::ReloadConfiguration, !app.saving && !app.refreshing && matches!(&app.snapshot.connection, Connection::Connected), p),
             ];
             if let Connection::Unavailable(error) = &app.snapshot.connection { rows = rows.push(description(error, p)); }
             #[cfg(feature = "dev-tools")]

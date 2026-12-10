@@ -18,7 +18,9 @@ bin=$HOME/.local/bin
 app=$HOME/Applications/One\ More\ Launcher.app
 manager_app=$HOME/Applications/One\ More\ Launcher\ Manager.app
 macos=$app/Contents/MacOS
-manager_macos=$manager_app/Contents/MacOS
+embedded_manager=$app/Contents/Helpers/One\ More\ Launcher\ Manager.app
+manager_macos=$embedded_manager/Contents/MacOS
+legacy_manager_macos=$manager_app/Contents/MacOS
 branding=$(cd "$(dirname "$0")/../assets/branding/generated" && pwd)
 case $platform in Darwin|Linux) ;; *) fail "Unsupported platform: $platform";; esac
 # Refuse unexpected directories or symlinks at our two reserved CLI paths.
@@ -27,8 +29,12 @@ for name in "$launcher" "$manager"; do
     if [ -L "$path" ]; then
         [ "$platform" = Darwin ] || fail "Unexpected symlink: $path"
         target=$(readlink "$path")
-        # Accept the legacy shared-bundle Manager link during migration.
-        if [ "$target" != "$macos/$name" ] && { [ "$name" != "$manager" ] || [ "$target" != "$manager_macos/$name" ]; }; then
+        # Accept both legacy Manager paths and the embedded replacement.
+        if [ "$target" = "$macos/$name" ]; then
+            :
+        elif [ "$name" = "$manager" ] && { [ "$target" = "$manager_macos/$name" ] || [ "$target" = "$legacy_manager_macos/$name" ]; }; then
+            :
+        else
             fail "Unexpected symlink: $path"
         fi
     elif [ -e "$path" ] && [ ! -f "$path" ]; then
@@ -134,7 +140,7 @@ if [ "$platform" = Darwin ]; then
     mkdir -p "$HOME/Applications"
     app_stage=$(mktemp -d "$HOME/Applications/.oml-install.XXXXXXXX")
     new_app=$app_stage/new.app
-    new_manager=$app_stage/new-manager.app
+    new_manager=$new_app/Contents/Helpers/One\ More\ Launcher\ Manager.app
     for name in "$launcher" "$manager"; do
         if [ "$name" = "$launcher" ]; then
             bundle=$new_app; plist=Launcher-Info.plist; destination=$macos
@@ -157,18 +163,22 @@ else
     cat > "$desktop_stage/new" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=One More Launcher Manager
+Name=One More Launcher
 Comment=Search applications and manage launcher preferences
-Exec="$bin/$manager"
+Exec="$bin/$launcher" open
 Icon=$desktop_icon
 Terminal=false
 Categories=Utility;
-Actions=Search;
+Actions=Preferences;Extensions;
 X-OneMoreLauncher-Managed=true
 
-[Desktop Action Search]
-Name=Open Launcher Search
-Exec="$bin/$launcher" open
+[Desktop Action Preferences]
+Name=Preferences
+Exec="$bin/$launcher" settings
+
+[Desktop Action Extensions]
+Name=Extensions
+Exec="$bin/$launcher" marketplace
 DESKTOP
     chmod 644 "$desktop_stage/new"
     install -m 644 "$branding/app-icon.png" "$desktop_stage/new-icon"
@@ -202,7 +212,7 @@ if [ "$platform" = Darwin ]; then
     else
         : > "$app_stage/manager-absent"
     fi
-    mv "$new_manager" "$manager_app"
+    # The new Manager is already part of the published launcher bundle.
 else
     if [ -f "$desktop" ]; then
         cp -p "$desktop" "$desktop_stage/previous"
@@ -225,8 +235,8 @@ for name in "$launcher" "$manager"; do
 done
 committed=true
 if [ "$platform" = Darwin ]; then
-    printf 'Installed %s\nInstalled %s\nOpen Manager from Finder (Go > Home > Applications).\n' "$app" "$manager_app"
+    printf 'Installed %s\nOpen One More Launcher from Finder, then Preferences or Extensions from its menu bar.\n' "$app"
 else
-    printf 'Installed %s\nOpen One More Launcher Manager from the application menu.\n' "$desktop"
+    printf 'Installed %s\nOpen One More Launcher from the application menu.\n' "$desktop"
 fi
 printf 'Existing login entries, preferences and CLI paths have been preserved.\n'

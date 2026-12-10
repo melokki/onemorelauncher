@@ -18,7 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (page, start_launcher) = match args.next().as_deref() {
         None => (Page::General, true),
         Some("settings") => (Page::General, false),
-        Some("marketplace") => (Page::Discover, false),
+        Some("marketplace" | "extensions") => (Page::Discover, false),
+        Some("about") => (Page::About, false),
         Some("quit") => {
             if args.next().is_some() { return Err("quit accepts no arguments".into()); }
             // Manager-only shutdown. Do not send Quit to the launcher endpoint.
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("--help" | "-h") => {
-            println!("Usage: one-more-launcher-manager [settings|marketplace|quit|--check-stopped]");
+            println!("Usage: one-more-launcher-manager [settings|marketplace|about|quit|--check-stopped]");
             return Ok(());
         }
         Some(value) => return Err(format!("unknown argument: {value}").into()),
@@ -47,10 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let endpoint = Endpoint::for_manager()?;
     match endpoint.acquire(true)? {
-        Instance::Existing => endpoint.send(if page == Page::Discover {
-            Command::ShowMarketplace
-        } else {
-            Command::ShowSettings
+        Instance::Existing => endpoint.send(match page {
+            Page::Discover => Command::ShowMarketplace,
+            Page::About => Command::ShowAbout,
+            _ => Command::ShowSettings,
         })?,
         Instance::Primary(primary) => {
             let listener = primary.listener()?;

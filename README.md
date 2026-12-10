@@ -324,15 +324,15 @@ Before removing a local installation, disable launch at login in Manager, close 
 
 The GUI-independent `oml-plugin-sdk` crate defines static RON manifests and versioned, bounded JSON-line IPC. It is not linked into either desktop executable yet. See [the protocol contract](docs/plugin-protocol-v1.md) and run `just test-sdk` for its regression tests. No plugins are installed or started in this batch.
 
-To start the installed daemon without keeping a terminal attached, open the Manager and use **Start launcher**, or run `nohup ~/.local/bin/one-more-launcher start >/dev/null 2>&1 &` and `disown` in fish. Quit via the menu bar or `~/.local/bin/one-more-launcher quit`. Batch 11.1 adds the desktop entry points described below.
+To start the installed daemon without keeping a terminal attached, open One More Launcher from the desktop, or run `nohup ~/.local/bin/one-more-launcher start >/dev/null 2>&1 &` and `disown` in fish. Quit via the menu bar or `~/.local/bin/one-more-launcher quit`. Batch 11.1 adds the desktop entry points described below.
 
 
 ### Batch 11.1 — Desktop installation
 
 Close Manager and quit the running launcher first (menu bar > Quit, or `~/.local/bin/one-more-launcher quit`). Then run `just install-local`. The installer builds both release binaries, checks the two instance locks, stages files before publication, and replaces only the named local installation artifacts. Do not start either application during the update. No root privileges or network requests are needed by the installer itself (Cargo may fetch build dependencies). Existing preferences, history, themes, and login entries are untouched.
 
-- **macOS:** Finder > Go > Home > Applications > **One More Launcher Manager**. Two installer-managed sibling bundles live in `~/Applications`: `One More Launcher.app` (resident launcher, `LSUIElement`) and `One More Launcher Manager.app` (normal Dock app). Each contains only its own executable and the same generated icon. The CLI symlinks retain their names and resolve to the separate bundles. Opening the launcher bundle opens search; opening Manager starts the launcher hidden if needed. Keep both bundles in the installed location. Local signing/notarization and final public distribution are not provided here.
-- **Linux:** open **One More Launcher Manager** from the desktop application menu. Its existing desktop entry ID is retained, now with branded PNG artwork. The Open Launcher Search desktop action remains available where supported. The two binaries remain in `~/.local/bin`. A desktop-configured shortcut still needs the absolute launcher path plus `toggle`; tray visibility depends on the desktop environment.
+- **macOS:** Open **One More Launcher.app** from `~/Applications`. Its Manager is an embedded app under `Contents/Helpers`, with its own bundle identifier and Dock identity. Open Preferences or Extensions from the menu bar. The CLI symlinks retain their names. Local signing/notarization and final public distribution are not provided here.
+- **Linux:** open **One More Launcher** from the desktop application menu. Preferences and Extensions are desktop actions where supported. The two binaries remain in `~/.local/bin`, with one public desktop entry. A desktop-configured shortcut still needs the absolute launcher path plus `toggle`; tray visibility depends on the desktop environment.
 
 A fresh Manager process opened without arguments automatically attempts to start the launcher hidden if it is offline and the saved configuration is valid. The existing first-run flow and Start launcher control remain available. Closing Manager leaves the launcher running. Explicit `one-more-launcher-manager settings` and `marketplace` invocations retain offline editing, and an already-open Manager is simply focused/navigated by another invocation. Use the Start launcher button if that existing Manager is offline. The launcher CLI's `settings` and `marketplace` commands now return after spawning their detached companion; successful spawn does not prove that the window appeared. Development `start` and `open` still run in the foreground when they create a primary daemon, for logs.
 
@@ -340,7 +340,7 @@ No existing desktop login file is rewritten: `~/.local/bin/one-more-launcher sta
 
 Run `just test-packaging` for filesystem regression tests with fake binaries, temporary homes, and simulated macOS/Linux layouts. Actual desktop activation, Dock behaviour, session startup, and running without a terminal need native tests. Run `just check`, `just test`, `just lint`, and `just check-boundaries` before installing.
 
-To remove a local installation: first disable Launch at login in Manager, close Manager, and quit launcher. On macOS, remove the two CLI symlinks and both installer-managed apps from your home Applications directory. On Linux, remove the two installed binaries and the installer-managed `local.one-more-launcher.desktop` and `local.one-more-launcher.png` entries. Configuration is retained. Do not remove any foreign desktop or startup file.
+To remove a local installation: first disable Launch at login in Manager, close Manager, and quit launcher. On macOS, remove the two CLI symlinks and the installer-managed One More Launcher.app from your home Applications directory. On Linux, remove the two installed binaries and the installer-managed `local.one-more-launcher.desktop` and `local.one-more-launcher.png` entries. Configuration is retained. Do not remove any foreign desktop or startup file.
 
 ### Batch 12 — Native plugin runtime
 

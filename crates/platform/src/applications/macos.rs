@@ -35,6 +35,7 @@ fn read_bundle(path: &Path) -> Result<Option<(String, Application)>, plist::Erro
     let Some(info) = info.as_dictionary() else { return Ok(None) };
     if info.get("LSBackgroundOnly").and_then(Value::as_boolean) == Some(true) { return Ok(None); }
     let string = |key| info.get(key).and_then(Value::as_string).filter(|s| !s.trim().is_empty());
+    if string("CFBundleIdentifier").is_some_and(|id| id.eq_ignore_ascii_case("local.one-more-launcher.manager")) { return Ok(None); }
     if string("CFBundlePackageType").is_some_and(|kind| kind != "APPL") { return Ok(None); }
     let filename = path.file_stem().and_then(|name| name.to_str()).unwrap_or("Application");
     let name = string("CFBundleDisplayName").or_else(|| string("CFBundleName")).unwrap_or(filename).to_owned();
@@ -60,6 +61,10 @@ mod tests {
         assert_eq!(read_bundle(&root).unwrap().unwrap().1.name, "Demo Display");
         value.to_file_binary(&path).unwrap();
         assert_eq!(read_bundle(&root).unwrap().unwrap().0, "org.example.demo");
+        info.insert("CFBundleIdentifier".into(), Value::String("local.one-more-launcher.manager".into()));
+        Value::Dictionary(info.clone()).to_file_xml(&path).unwrap();
+        assert!(read_bundle(&root).unwrap().is_none());
+        info.insert("CFBundleIdentifier".into(), Value::String("org.example.demo".into()));
         info.insert("LSBackgroundOnly".into(), Value::Boolean(true));
         Value::Dictionary(info).to_file_binary(&path).unwrap();
         assert!(read_bundle(&root).unwrap().is_none());
