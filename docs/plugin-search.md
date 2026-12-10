@@ -124,9 +124,9 @@ payload adds an optional command field; legacy activations omit it. The CLI
 acknowledges queueing, not successful execution. A fresh approved package and
 its current manifest are checked on the worker before a process is started.
 Unknown/removed commands, invalid declarations and disabled plugins fail closed.
-The current result view shows the explicit plugin query and command ID; editing
-that query retains the command, and a plugin Navigate outcome replaces it with
-the requested mode. Dedicated views and command search are not implemented yet.
+The dedicated command search field contains only query text; editing or clearing
+it retains the command. A plugin Navigate outcome replaces it with the requested
+mode. Command discovery in ordinary application search is not implemented.
 Global shortcut registration is supported on macOS (see below). Existing
 Calculator activation is unchanged.
 
@@ -166,8 +166,8 @@ if its registration succeeded; resolve conflicting assignments and reload.
 
 Pressing an assigned shortcut opens the command without search text, or dismisses
 its current view if already active. The main toggle returns from a command to
-application search. This still uses the existing plugin results renderer; a
-full dedicated agenda view is a later milestone. Linux uses desktop-managed
+application search. Commands can use either the existing flat results renderer or the richer
+host-rendered presentation described below. Linux uses desktop-managed
 bindings to `oml open --plugin ID --command COMMAND` (open/focus, not toggle).
 
 ### Manual smoke test using the development fixture
@@ -191,3 +191,42 @@ bindings to `oml open --plugin ID --command COMMAND` (open/focus, not toggle).
    again to check restoration. Clear the binding or uninstall the fixture.
 5. Restart the launcher and confirm persisted bindings restore. Run the existing
    test suite, including `just test-plugin-settings` and `just check-dev`.
+
+## Dedicated list views (Agenda milestone, batch 5)
+
+The runtime forwards validated `PresentedResults` to the host. A rich response
+selects a 760 × 560 logical-pixel window with a five-result viewport, independent
+of the number of group headings. The host repeats a group heading when the
+visible range starts in its middle. Up/down and mouse wheel move the selection;
+Enter and Alt+Enter reuse existing generation-scoped result actions. Escape
+closes the action palette first, then dismisses the command. A regular launcher
+toggle returns to application search. No new timers or renderer dependencies.
+
+A declared command can request up to the existing protocol maximum of 64
+results; ordinary search retains its six-result request limit. The older flat
+renderer also bounds its visible rows for commands returning more than six.
+Rich search fields use the validated placeholder. During a replacement query,
+only layout hints remain; previous rows and action leases are invalidated.
+A dedicated command's input is plain query text, including an empty query.
+Filtering text currently starts a replacement process as before; reusable
+sessions will be implemented separately. Filter metadata is displayed as a
+read-only summary until the protocol supports changes. The host owns icons,
+semantic colors and window dimensions.
+
+### Preview using the test fixture
+
+Build with `just build-plugin-fixture`. Stage the fixture manifest (version
+0.1.1) and the newly built peer together, then install or update through Manager
+and enable the fixture. The sample contains 12 fictional events in three groups.
+It neither accesses EventKit nor opens meeting URLs. Run:
+
+```text
+oml open --plugin org.example.fixture --command agenda-preview
+```
+
+Check the summary and group headers, navigate through all 12 results, and filter
+with `stand-up` (three matches) and an unmatched string (empty state). Clear
+search text to restore all results. Confirm the footer action matches the
+selection, the action menu returns to the same selection and the main shortcut
+returns to normal application search. Assign an unused global shortcut to
+Agenda preview if desired. Verify both themes and rounded corners after resizing.

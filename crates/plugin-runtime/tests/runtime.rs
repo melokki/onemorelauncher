@@ -183,3 +183,26 @@ fn invalid_presentation_closes_connection() {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
     assert_eq!(session.pid(), None);
 }
+
+#[test]
+fn agenda_preview_is_bounded_grouped_and_filterable() {
+    let fixture = Fixture::new("normal", "OnDemand", "ClipboardWrite");
+    let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);
+    let cancel = Cancellation::default();
+    let request = |text| Query { mode: Some("agenda-preview".into()), limit: 64, ..query(text) };
+    let all = session.query(request(""), &cancel).unwrap();
+    assert_eq!(all.items.len(), 12);
+    let list = all.presentation.unwrap();
+    assert_eq!(list.groups.len(), 3);
+    assert_eq!(list.rows.len(), 12);
+    assert_eq!(list.search_placeholder.as_deref(), Some("Filter events…"));
+    let filtered = session.query(request("stand-up"), &cancel).unwrap();
+    assert_eq!(filtered.items.len(), 3);
+    assert_eq!(filtered.presentation.unwrap().groups.len(), 3);
+    let empty = session.query(request("not present"), &cancel).unwrap();
+    assert!(empty.items.is_empty());
+    assert!(empty.presentation.unwrap().groups.is_empty());
+    let bounded = session.query(Query { limit: 2, ..request("") }, &cancel).unwrap();
+    assert_eq!(bounded.items.len(), 2);
+    assert_eq!(bounded.presentation.unwrap().groups[0].result_ids.len(), 2);
+}

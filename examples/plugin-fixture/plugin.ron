@@ -1,7 +1,7 @@
 (
     id: "org.example.fixture",
     name: "Development fixture",
-    version: "0.1.0",
+    version: "0.1.1",
     publisher: "One More Launcher development",
     description: "Echoes query text and returns a fixed clipboard action. Not a real plugin.",
     protocol: 1,
@@ -11,6 +11,7 @@
     activation: [Explicit],
     commands: [
         (id: "schedule", title: "Open fixture", description: "Test a named entry point without search text.", mode: "schedule", global_shortcut: true),
+        (id: "agenda-preview", title: "Agenda preview", description: "Open a fictional grouped schedule for UI testing.", mode: "agenda-preview", global_shortcut: true),
     ],
     settings: [
         (id: "precision", label: "Example precision", description: "A test value echoed in the result subtitle.", kind: Integer(min: 1, max: 15), default: Integer(8)),

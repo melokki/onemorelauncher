@@ -3,6 +3,10 @@
 //! plugin replies. The compositor owns placement and window shadows.
 pub const WIDTH: f32 = 620.0;
 pub const FULL_HEIGHT: u16 = 420;
+pub const RICH_WIDTH: f32 = 760.0;
+pub const RICH_HEIGHT: u16 = 560;
+pub const RICH_ROW_HEIGHT: u16 = 40;
+pub const RICH_VISIBLE_ROWS: usize = 5;
 pub const APP_ROW_HEIGHT: u16 = 40;
 pub const PLUGIN_ROW_HEIGHT: u16 = 46;
 pub const ACTION_ROW_HEIGHT: u16 = 40;
@@ -18,10 +22,14 @@ pub const ROW_GAP: u16 = 3;
 pub const VISIBLE_ROWS: usize = oml_core::VISIBLE_RESULTS;
 
 pub fn action_range(count: usize, selected: usize) -> std::ops::Range<usize> {
-    let visible = count.min(VISIBLE_ROWS);
-    let start = selected
-        .saturating_sub(VISIBLE_ROWS / 2)
-        .min(count - visible);
+    viewport_range(count, selected, VISIBLE_ROWS)
+}
+
+/// The selected flat result remains visible, including when a group spans
+/// pages. Headers are not part of selection or scroll arithmetic.
+pub fn viewport_range(count: usize, selected: usize, capacity: usize) -> std::ops::Range<usize> {
+    let visible = count.min(capacity);
+    let start = selected.saturating_sub(capacity / 2).min(count - visible);
     start..start + visible
 }
 
@@ -75,6 +83,17 @@ mod tests {
             assert!(range.contains(&selected));
         }
         assert_eq!(action_range(16, 15), 10..16);
+    }
+
+    #[test]
+    fn rich_viewport_contains_every_selection_without_blank_tail() {
+        assert_eq!(viewport_range(0, 0, RICH_VISIBLE_ROWS), 0..0);
+        for selected in 0..64 {
+            let range = viewport_range(64, selected, RICH_VISIBLE_ROWS);
+            assert_eq!(range.len(), RICH_VISIBLE_ROWS);
+            assert!(range.contains(&selected));
+        }
+        assert_eq!(viewport_range(64, 63, RICH_VISIBLE_ROWS), 59..64);
     }
 
     #[test]

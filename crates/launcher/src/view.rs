@@ -5,6 +5,7 @@ use iced::widget::{Column, Id, button, column, container, image, rich_text, row,
 use iced::{Alignment, Border, Color, Element, Length};
 use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
+use oml_plugin_sdk::presentation::{Icon, ListPresentation, Tone};
 use oml_design_system::{Palette, keycap};
 
 pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a Notice>, id: iced::window::Id) -> Element<'a, Message> {
@@ -103,6 +104,7 @@ pub fn opening_command(theme: &LauncherTheme, id: iced::window::Id) -> Element<'
 
 pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>) -> Element<'a, Message> {
     let p = theme.palette;
+    if state.rich_view { return presented_search(query, state, p, id); }
     let field = text_input("Search extension…", query).id(Id::new(SEARCH_ID))
         .on_input(Message::QueryChanged).size(22).padding([12, 14]).width(Length::Fill)
         .style(move |_, status| p.input(status));
@@ -116,7 +118,11 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
     });
     let artwork: Element<'a, Message> = state.presentation.as_ref().and_then(|value| value.icon.as_ref())
         .map_or_else(|| text("◇").size(14).color(p.accent_bright).into(), |handle| image(handle.clone()).width(18).height(18).into());
-    let header = row![artwork, text(heading).size(12).color(p.muted)].spacing(6).align_y(Alignment::Center);
+    let mut header = row![artwork, text(heading).size(12).color(p.muted).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+    if let Some(reply) = &state.reply && reply.items.len() > VISIBLE_RESULTS {
+        let range = window_layout::action_range(reply.items.len(), state.selected);
+        header = header.push(text(format!("{}–{} of {}", range.start + 1, range.end, reply.items.len())).size(12).color(p.muted));
+    }
     let mut results = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
     if state.busy {
         results = results.push(status("Working…", "Waiting for the extension.", false, p));
@@ -124,7 +130,8 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
         if reply.items.is_empty() {
             results = results.push(status("No matching results", "Try another query.", false, p));
         }
-        for (index, item) in reply.items.iter().enumerate() {
+        for index in window_layout::action_range(reply.items.len(), state.selected) {
+            let item = &reply.items[index];
             let selected = state.selected == index;
             let mut labels = column![text(shorten(&item.title, 64)).size(if reply.items.len() == 1 { 20 } else { 16 }).color(if selected { p.selection_text } else { p.foreground })].width(Length::Fill);
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 70)).size(11).color(p.muted)); }
@@ -142,6 +149,118 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
     let footer = footer(p, "", action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|r| r.items.len() > 1), id, Message::Command(Command::Close));
     panel(column![field, header, results.height(Length::Fill),
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
+}
+
+// Host-owned semantic glyphs. No plugin-supplied paths, markup or colors.
+fn glyph(icon: Icon) -> &'static str {
+    match icon {
+        Icon::Circle => "○", Icon::CheckCircle => "✓", Icon::Clock => "◷",
+        Icon::Calendar => "▦", Icon::People => "♙", Icon::Repeat => "↻",
+        Icon::Video => "▣", Icon::Link => "↗", Icon::Info => "ⓘ", Icon::Warning => "!",
+    }
+}
+
+fn tone_color(tone: Tone, selected: bool, p: Palette) -> Color {
+    match tone {
+        Tone::Normal if selected => p.selection_text,
+        Tone::Normal => p.foreground,
+        Tone::Muted => p.muted,
+        Tone::Accent => p.accent_bright,
+    }
+}
+
+/// A group header is repeated at the start of a page when its group spans
+/// multiple pages. All selectable rows still refer to the flat result list.
+fn visible_group_headers(list: &ListPresentation, range: std::ops::Range<usize>) -> Vec<(usize, &oml_plugin_sdk::presentation::Group)> {
+    let mut offset = 0;
+    let mut headers = Vec::new();
+    if range.is_empty() { return headers; }
+    for group in &list.groups {
+        let end = offset + group.result_ids.len();
+        if offset < range.end && end > range.start {
+            headers.push((offset.max(range.start), group));
+        }
+        offset = end;
+    }
+    headers
+}
+
+fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id) -> Element<'a, Message> {
+    let field = text_input(state.search_placeholder.as_deref().unwrap_or("Search extension…"), query)
+        .id(Id::new(SEARCH_ID)).on_input(Message::QueryChanged).size(22).padding([12, 14])
+        .width(Length::Fill).style(move |_, status| p.input(status));
+    let mut body = Column::new().spacing(6).width(Length::Fill);
+    let mut count = String::new();
+    if state.busy {
+        body = body.push(status("Working…", "Waiting for the extension.", false, p));
+    } else if let Some(reply) = &state.reply && let Some(list) = &reply.list {
+        if let Some(summary) = &list.summary {
+            let mut primary = column![text(shorten(&summary.title, 38)).size(20).color(p.foreground)].spacing(3).width(Length::Fill);
+            if let Some(subtitle) = &summary.subtitle { primary = primary.push(text(shorten(subtitle, 52)).size(12).color(p.muted)); }
+            let mut heading = row![primary].spacing(16).align_y(Alignment::Center);
+            if let Some(secondary) = &summary.secondary {
+                heading = heading.push(column![text(shorten(&secondary.label, 25)).size(12).color(p.muted),
+                    text(shorten(&secondary.value, 42)).size(14).color(p.foreground)].spacing(3).width(Length::Fill));
+            }
+            body = body.push(container(heading).height(56).align_y(iced::alignment::Vertical::Center));
+        }
+        if !list.filters.is_empty() {
+            // Display current filter values only. Selection changes require a
+            // protocol round trip and will be introduced with plugin sessions.
+            let labels = list.filters.iter().filter_map(|filter| filter.options.iter().find(|option| option.id == filter.selected)
+                .map(|option| format!("{}: {}", shorten(&filter.label, 20), shorten(&option.label, 24)))).collect::<Vec<_>>().join("  ·  ");
+            body = body.push(container(text(shorten(&labels, 90)).size(12).color(p.muted)).height(20));
+        }
+        let range = window_layout::viewport_range(reply.items.len(), state.selected, window_layout::RICH_VISIBLE_ROWS);
+        count = if range.is_empty() { "0 results".into() } else { format!("{}–{} of {}", range.start + 1, range.end, reply.items.len()) };
+        let headers = visible_group_headers(list, range.clone());
+        if range.is_empty() { body = body.push(status("No matching results", "Try another query.", false, p)); }
+        let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
+        for index in range {
+            if let Some((_, group)) = headers.iter().find(|(start, _)| *start == index) {
+                let mut heading = row![text(shorten(&group.title, 42)).size(12).color(p.foreground)].spacing(8).align_y(Alignment::Center);
+                if let Some(subtitle) = &group.subtitle { heading = heading.push(text(shorten(subtitle, 36)).size(11).color(p.muted)); }
+                rows = rows.push(container(heading).padding([0, 8]).height(20).align_y(iced::alignment::Vertical::Center));
+            }
+            let item = &reply.items[index];
+            let selected = state.selected == index;
+            let decoration = list.rows.iter().find(|row| row.result_id == item.id);
+            let tone = decoration.map_or(Tone::Normal, |row| row.tone);
+            let color = tone_color(tone, selected, p);
+            let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
+            if let Some(icon) = decoration.and_then(|row| row.leading_icon) {
+                content = content.push(container(text(glyph(icon)).size(18).color(color)).width(22).align_x(iced::alignment::Horizontal::Center));
+            } else if list.rows.iter().any(|row| row.leading_icon.is_some()) {
+                content = content.push(container(text("")).width(22));
+            }
+            if list.rows.iter().any(|row| row.leading_text.is_some()) {
+                content = content.push(container(text(shorten(decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or(""), 22)).size(12).color(color)).width(116));
+            }
+            let mut labels = column![text(shorten(&item.title, 42)).size(15).color(color)].width(Length::Fill);
+            if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 50)).size(11).color(p.muted)); }
+            content = content.push(labels);
+            if let Some(decoration) = decoration {
+                for accessory in &decoration.accessories {
+                    let color = tone_color(accessory.tone, selected, p);
+                    let mut entry = iced::widget::Row::new().spacing(3).align_y(Alignment::Center);
+                    if let Some(icon) = accessory.icon { entry = entry.push(text(glyph(icon)).size(14).color(color)); }
+                    if let Some(value) = &accessory.text { entry = entry.push(text(shorten(value, 8)).size(11).color(color)); }
+                    content = content.push(entry);
+                }
+            }
+            rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::RICH_ROW_HEIGHT)).padding([4, 8])
+                .style(move |_, status| p.result(selected, status))
+                .on_press(Message::PluginInvokeRow(state.generation(), item.id.clone())));
+        }
+        body = body.push(rows);
+    } else if let Some(notice) = &state.notice {
+        body = body.push(status(if notice.is_error() { "Extension error" } else { "Extension status" }, shorten(notice.text(), 240), notice.is_error(), p));
+    }
+    let action = state.reply.as_ref().and_then(|reply| reply.items.get(state.selected)).and_then(|item| item.actions.first()).map(|action| shorten(&action.label, 24));
+    let name = state.presentation.as_ref().map_or("Extension", |value| value.name.as_str());
+    let context = if count.is_empty() { shorten(name, 22) } else { count };
+    let footer = footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, Message::Command(Command::Close));
+    panel(column![field, body.height(Length::Fill), container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
@@ -244,4 +363,23 @@ fn indicator_style(color: Color) -> container::Style {
         radius: 2.0.into(),
         ..Border::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oml_plugin_sdk::presentation::Group;
+
+    #[test]
+    fn group_headers_follow_visible_range_and_repeat_for_continuations() {
+        let list = ListPresentation { groups: vec![
+            Group { id: "first".into(), title: "First".into(), subtitle: None, result_ids: (0..4).map(|i| format!("row-{i}")).collect() },
+            Group { id: "second".into(), title: "Second".into(), subtitle: None, result_ids: (4..9).map(|i| format!("row-{i}")).collect() },
+        ], ..Default::default() };
+        let headers = visible_group_headers(&list, 2..7);
+        assert_eq!(headers.iter().map(|(index, group)| (*index, group.id.as_str())).collect::<Vec<_>>(), vec![(2, "first"), (4, "second")]);
+        assert_eq!(visible_group_headers(&list, 4..9)[0].0, 4);
+        assert!(visible_group_headers(&list, 9..9).is_empty());
+        assert!(visible_group_headers(&list, 3..3).is_empty());
+    }
 }

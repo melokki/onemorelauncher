@@ -103,6 +103,7 @@ struct App {
     theme: LauncherTheme,
     window: WindowState,
     requested_height: u16,
+    requested_width: f32,
     resize_pending: bool,
     #[cfg(feature = "dev-tools")]
     query_started: Option<Instant>,
@@ -289,6 +290,7 @@ impl App {
             theme,
             window: WindowState::Hidden,
             requested_height: window_layout::FULL_HEIGHT,
+            requested_width: window_layout::WIDTH,
             resize_pending: false,
             #[cfg(feature = "dev-tools")]
             query_started: None,
@@ -335,6 +337,7 @@ impl App {
                 self.open_requested_at = now;
                 self.focus_requested_at = now;
                 self.requested_height = window_layout::FULL_HEIGHT;
+                self.requested_width = window_layout::WIDTH;
                 self.resize_pending = false;
                 #[cfg(feature = "dev-tools")]
                 { self.query_started = None; }
@@ -464,7 +467,11 @@ impl App {
     fn resize_for_content(&mut self) -> Task<Message> {
         let WindowState::Visible(id) = self.window else { return Task::none(); };
         if !self.wants_window || self.resize_pending { return Task::none(); }
-        let height = if let Some(palette) = &self.palette {
+        let rich = self.plugins.active.is_some() && self.plugins.rich_view;
+        let width = if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
+        let height = if rich {
+            window_layout::RICH_HEIGHT
+        } else if let Some(palette) = &self.palette {
             window_layout::actions(palette.choices.len(), palette.preview.is_some())
         } else if self.plugins.active.is_some() {
             // Keep the previous size until the latest query actually settles.
@@ -473,15 +480,20 @@ impl App {
         } else {
             window_layout::applications(self.search.result_count(), self.scanning || self.activation_scanning)
         };
-        if height == self.requested_height { return Task::none(); }
+        if height == self.requested_height && width == self.requested_width { return Task::none(); }
+        let horizontal_offset = (self.requested_width - width) / 2.0;
         self.requested_height = height;
+        self.requested_width = width;
         self.resize_pending = true;
-        let size = Size::new(window_layout::WIDTH, f32::from(height));
+        let size = Size::new(width, f32::from(height));
         // Serialize geometry changes, including anchoring. Wayland does not
         // expose top-level positions; leave placement to its compositor.
         window::position(id).then(move |position| {
             let resize = window::resize::<Message>(id, size);
-            let task = if let Some(position) = position { resize.chain(window::move_to(id, position)) } else { resize };
+            let task = if let Some(mut position) = position {
+                position.x += horizontal_offset;
+                resize.chain(window::move_to(id, position))
+            } else { resize };
             task.chain(Task::done(Message::ResizeFinished(id)))
         })
     }
@@ -829,6 +841,12 @@ impl App {
                 let start = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
                 self.notice = None;
                 self.scroll_pixels = 0.0;
+                // A direct command owns its search field. Even empty text or
+                // text resembling an application query stays in that command.
+                if self.command_view.is_some() && let Some(mut value) = self.plugins.active.clone() {
+                    value.query = query;
+                    return self.plugins.set(value, Trigger::Explicit, &self.paths);
+                }
                 let mut activation = plugins::parse_query(&query).map(|value| (value, Trigger::Explicit))
                     .or_else(|| self.activation_index.route(&query));
                 if let Some((value, Trigger::Explicit)) = &mut activation
@@ -970,7 +988,7 @@ impl App {
                     }
                     mouse::ScrollDelta::Pixels { y, .. } => {
                         self.scroll_pixels += -y;
-                        let row_pitch = if self.palette.is_some() { window_layout::ACTION_ROW_HEIGHT } else if self.plugins.active.is_some() { window_layout::PLUGIN_ROW_HEIGHT } else { window_layout::APP_ROW_HEIGHT };
+                        let row_pitch = if self.palette.is_some() { window_layout::ACTION_ROW_HEIGHT } else if self.plugins.rich_view { window_layout::RICH_ROW_HEIGHT } else if self.plugins.active.is_some() { window_layout::PLUGIN_ROW_HEIGHT } else { window_layout::APP_ROW_HEIGHT };
                         let row_pitch = f32::from(row_pitch + window_layout::ROW_GAP);
                         let rows = (self.scroll_pixels / row_pitch).trunc().clamp(-6.0, 6.0) as i32;
                         if rows != 0 { self.scroll_pixels %= row_pitch; }
@@ -1012,7 +1030,8 @@ impl App {
         #[cfg(feature = "dev-tools")]
         { self.query_started = Some(Instant::now()); }
         self.palette = None;
-        self.search.set_query(plugins::display_query(&value));
+        if self.command_view.is_some() { self.search.reset(); }
+        else { self.search.set_query(plugins::display_query(&value)); }
         self.plugins.set(value, Trigger::Explicit, &self.paths)
     }
 
@@ -1022,7 +1041,8 @@ impl App {
         }
         if let Some(palette) = &self.palette { return view::actions(palette, &self.theme, id); }
         if let Some(active) = &self.plugins.active {
-            return view::plugin_search(self.search.query(), &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin));
+            let query = if self.command_view.is_some() { active.query.as_str() } else { self.search.query() };
+            return view::plugin_search(query, &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin));
         }
         view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_ref(), id)
     }

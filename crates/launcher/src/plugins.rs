@@ -8,7 +8,8 @@ use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
     manifest::{Capability, Manifest, valid_id},
-    protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult},
+    presentation::ListPresentation,
+    protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
 };
 use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
 
@@ -53,6 +54,7 @@ fn resolve_query(value: &PluginActivation, manifest: &Manifest, trigger: &Trigge
         }
         let command = manifest.command(id).ok_or_else(|| format!("Plugin command {id} is no longer available"))?;
         query.mode = Some(command.mode.clone());
+        query.limit = MAX_RESULTS;
     }
     Ok(query)
 }
@@ -82,6 +84,7 @@ enum WorkerRequest {
 #[derive(Debug, Clone)]
 pub struct PluginReply {
     pub items: Vec<SearchResult>,
+    pub list: Option<ListPresentation>,
     #[cfg(feature = "dev-tools")]
     pub timing: oml_platform::ipc::PluginQueryTiming,
     presentation: Presentation,
@@ -155,7 +158,7 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
                 #[cfg(feature = "dev-tools")]
                 { timing.worker_ms = started.elapsed().as_secs_f64() * 1000.0; }
                 let has_items = !batch.items.is_empty();
-                let reply = PluginReply { items: batch.items, presentation, query_id: batch.query_id, actions: reply_actions,
+                let reply = PluginReply { items: batch.items, list: batch.presentation, presentation, query_id: batch.query_id, actions: reply_actions,
                     #[cfg(feature = "dev-tools")]
                     timing,
                 };
@@ -196,6 +199,8 @@ pub struct PluginSearch {
     pub presentation: Option<Presentation>,
     pub notice: Option<Notice>,
     pub busy: bool,
+    pub rich_view: bool,
+    pub search_placeholder: Option<String>,
     generation: u64,
     pending: bool,
     trigger: Trigger,
@@ -215,6 +220,8 @@ impl PluginSearch {
         self.active = None;
         self.reply = None;
         self.presentation = None;
+        self.rich_view = false;
+        self.search_placeholder = None;
         self.pending = false;
         self.trigger = Trigger::Explicit;
         self.notice = None;
@@ -222,8 +229,16 @@ impl PluginSearch {
     }
     pub fn set(&mut self, value: PluginActivation, trigger: Trigger, paths: &Paths) -> Task<Message> {
         let cached = if self.active.as_ref().is_some_and(|active| active.plugin == value.plugin) { self.presentation.take() } else { None };
+        // Preserve only layout hints while a replacement query is pending.
+        // Old result IDs and action leases must never survive a new query.
+        let same_view = self.active.as_ref().is_some_and(|active|
+            active.plugin == value.plugin && active.command == value.command && active.mode == value.mode);
+        let rich_view = same_view && self.rich_view;
+        let placeholder = if same_view { self.search_placeholder.take() } else { None };
         self.clear();
         self.presentation = cached;
+        self.rich_view = rich_view;
+        self.search_placeholder = placeholder;
         self.active = Some(value);
         self.trigger = trigger;
         self.pending = true;
@@ -251,7 +266,12 @@ impl PluginSearch {
         self.busy = false;
         if generation == self.generation && self.active.is_some() {
             match result {
-                Ok(reply) => { self.presentation = Some(reply.presentation.clone()); self.reply = Some(reply); },
+                Ok(reply) => {
+                    self.rich_view = reply.list.is_some();
+                    self.search_placeholder = reply.list.as_ref().and_then(|list| list.search_placeholder.clone());
+                    self.presentation = Some(reply.presentation.clone());
+                    self.reply = Some(reply);
+                },
                 Err(error) => self.notice = Some(Notice::Error(error)),
             }
         } else {
@@ -317,6 +337,26 @@ mod tests {
     }
 
     #[test]
+    fn replacement_query_retains_only_same_view_layout_hints() {
+        let mut activation = parse_query("@org.example.fixture ").unwrap();
+        activation.command = Some("agenda-preview".into());
+        let mut state = PluginSearch { active: Some(activation.clone()), busy: true,
+            rich_view: true, search_placeholder: Some("Filter events…".into()), ..Default::default() };
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let generation = state.generation();
+        activation.query = "stand-up".into();
+        let _ = state.set(activation.clone(), Trigger::Explicit, &paths);
+        assert!(state.rich_view);
+        assert_eq!(state.search_placeholder.as_deref(), Some("Filter events…"));
+        assert_ne!(generation, state.generation());
+        assert!(state.reply.is_none());
+        activation.command = Some("schedule".into());
+        let _ = state.set(activation, Trigger::Explicit, &paths);
+        assert!(!state.rich_view);
+        assert!(state.search_placeholder.is_none());
+    }
+
+    #[test]
     fn command_resolution_uses_current_manifest_and_existing_query_wire_shape() {
         let manifest = Manifest::from_reader(include_str!("../../../examples/plugin-fixture/plugin.ron").as_bytes()).unwrap();
         let mut activation = parse_query("@org.example.fixture ").unwrap();
@@ -324,6 +364,7 @@ mod tests {
         assert!(validate_activation(&activation).is_ok());
         let query = resolve_query(&activation, &manifest, &Trigger::Explicit).unwrap();
         assert_eq!(query.text, "");
+        assert_eq!(query.limit, MAX_RESULTS);
         assert_eq!(query.mode.as_deref(), Some("schedule"));
         assert!(query.context.is_none());
         assert!(Request { id: 1, message: RequestMessage::Query(query) }.validate().is_ok());
@@ -347,6 +388,7 @@ mod tests {
         assert!(parse_query("@../bad text").is_none());
         let activation = parse_query("@org.example hello world").unwrap();
         assert_eq!(activation.query, "hello world");
+        assert_eq!(to_query(&activation).limit, LIMIT);
         assert!(to_query(&activation).context.is_none());
         assert_eq!(display_query(&activation), "@org.example hello world");
     }
