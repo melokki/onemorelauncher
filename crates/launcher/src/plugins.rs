@@ -13,7 +13,7 @@ use oml_plugin_sdk::{
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
     settings::Values,
 };
-use std::{collections::BTreeMap, path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
 
 const LIMIT: u16 = 6;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -118,9 +118,22 @@ fn same_command(a: &PluginActivation, b: &PluginActivation) -> bool {
         && a.mode == b.mode && a.cwd == b.cwd && a.arguments == b.arguments
 }
 
-fn revalidate_lease(paths: &Paths, manifest: &Manifest, grant: &Approval, settings: &Values) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecutableIdentity {
+    device: u64, inode: u64, size: u64, modified: (i64, i64), changed: (i64, i64),
+}
+
+fn executable_identity(package: &Package) -> Result<ExecutableIdentity, String> {
+    let path = package.executable().map_err(|error| error.to_string())?;
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    Ok(ExecutableIdentity { device: metadata.dev(), inode: metadata.ino(), size: metadata.size(),
+        modified: (metadata.mtime(), metadata.mtime_nsec()), changed: (metadata.ctime(), metadata.ctime_nsec()) })
+}
+
+fn revalidate_lease(paths: &Paths, manifest: &Manifest, grant: &Approval, settings: &Values, identity: ExecutableIdentity) -> Result<(), String> {
     let package = Package::load(&paths.config.join("plugins"), &manifest.id).map_err(|error| error.to_string())?;
     if package.manifest() != manifest { return Err("Plugin manifest changed; reopen the command".into()); }
+    if executable_identity(&package)? != identity { return Err("Plugin executable changed; reopen the command".into()); }
     if oml_plugin_config::load_settings(paths, package.manifest()).map_err(|error| error.to_string())? != *settings {
         return Err("Plugin settings changed; reopen the command".into());
     }
@@ -175,10 +188,13 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
             query.settings = settings.clone();
             #[cfg(feature = "dev-tools")]
             { timing.authorization_ms = phase.elapsed().as_secs_f64() * 1000.0; }
+            let identity = executable_identity(&package)?;
             let mut session = Session::start(&package, approval.clone(), TIMEOUT, &cancel).map_err(|error| error.to_string())?;
+            if executable_identity(&package)? != identity { return Err("Plugin executable changed during startup; reopen the command".into()); }
             #[cfg(feature = "dev-tools")]
             {
                 let (spawn, handshake) = session.startup_timings();
+                timing.process_id = session.pid();
                 timing.spawn_ms = spawn.as_secs_f64() * 1000.0;
                 timing.handshake_ms = handshake.as_secs_f64() * 1000.0;
             }
@@ -196,10 +212,10 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
             });
             #[cfg(feature = "dev-tools")]
             { timing.artwork_ms = phase.elapsed().as_secs_f64() * 1000.0; }
-            Ok((session, batch, manifest.clone(), approval, settings, presentation))
+            Ok((session, batch, manifest.clone(), approval, settings, presentation, identity))
         })();
         match result {
-            Ok((mut session, batch, manifest, original_approval, settings, presentation)) => {
+            Ok((mut session, batch, manifest, original_approval, settings, presentation, identity)) => {
                 #[cfg(feature = "dev-tools")]
                 { timing.worker_ms = started.elapsed().as_secs_f64() * 1000.0; }
                 let reusable = manifest.lifecycle == Lifecycle::Session && value.command.is_some() && trigger == Trigger::Explicit;
@@ -215,7 +231,7 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
                     match request {
                         WorkerRequest::Stop => break,
                         WorkerRequest::Invoke(action) => {
-                            let result = revalidate_lease(&paths, &manifest, &original_approval, &settings)
+                            let result = revalidate_lease(&paths, &manifest, &original_approval, &settings, identity)
                                 .and_then(|()| session.invoke(action.invocation, &cancel).map_err(|error| error.to_string()));
                             let failed = result.is_err();
                             if action.reply.send(result).is_err() || failed || !reusable { break; }
@@ -228,11 +244,11 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
                             #[cfg(feature = "dev-tools")]
                             let started = std::time::Instant::now();
                             #[cfg(feature = "dev-tools")]
-                            let mut timing = oml_platform::ipc::PluginQueryTiming { plugin: next.plugin.clone(), queue_ms: queued.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
+                            let mut timing = oml_platform::ipc::PluginQueryTiming { plugin: next.plugin.clone(), process_id: session.pid(), reused_session: true, queue_ms: queued.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
                             let result = (|| {
                                 if !reusable || !same_command(&value, &next) { return Err("Plugin session scope changed".into()); }
                                 validate_activation(&next)?;
-                                revalidate_lease(&paths, &manifest, &original_approval, &settings)?;
+                                revalidate_lease(&paths, &manifest, &original_approval, &settings, identity)?;
                                 let mut query = resolve_query(&next, &manifest, &trigger)?;
                                 query.settings = settings.clone();
                                 query.filters = filters;
@@ -774,9 +790,15 @@ mod tests {
         assert!(grant.enabled);
         assert_eq!(grant.capabilities, vec![Capability::ClipboardWrite]);
         let settings = oml_plugin_config::load_settings(&paths, package.manifest()).unwrap();
-        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings).is_ok());
+        let identity = executable_identity(&package).unwrap();
+        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings, identity).is_ok());
+        fs::write(package_dir.join("new-peer"), "replacement").unwrap();
+        fs::set_permissions(package_dir.join("new-peer"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(package_dir.join("new-peer"), package_dir.join("peer")).unwrap();
+        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings, identity).is_err());
+        let identity = executable_identity(&package).unwrap();
         oml_config::write_atomic(&file, r#"(version: 1, plugins: [])"#).unwrap();
-        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings).is_err());
+        assert!(revalidate_lease(&paths, package.manifest(), &grant, &settings, identity).is_err());
     }
     #[test]
     fn stale_actions_and_clearing_invalidate_generation() {

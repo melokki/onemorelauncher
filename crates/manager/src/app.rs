@@ -82,7 +82,7 @@ pub enum Message {
     BuildLogScrolled(f32), FollowBuildLog, CopyBuildLog(String), DismissBuildFailure,
     MarketplaceProgress(u64, String), MarketplaceFinished(Box<Snapshot>, Result<String, String>),
     MarketplaceCancel, MarketplaceClearCache, MarketplaceConfirmClearCache, MarketplaceCancelClearCache,
-    PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
+    PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage, ReplaceLocalPackage,
     RequestPluginChange(String, Change), ConfirmPluginChange(String, Change),
     SelectPlugin(String), PluginSetting(String, String, String), PluginTextInput(String, String, String), PluginDefaults, SavePluginSettings, DiscardPluginDraft,
     QueryPluginInfo, PluginInfoLoaded(crate::plugin_settings::InfoResult),
@@ -450,15 +450,27 @@ impl App {
                 }
                 if self.close_pending { return iced::exit(); }
             }
-            Message::InstallPackage if !self.saving && !self.refreshing && self.page == Page::Installation => {
+            message @ (Message::InstallPackage | Message::ReplaceLocalPackage) if !self.saving && !self.refreshing && self.page == Page::Installation => {
                 let Some(preview) = self.package_preview.take() else { return Task::none(); };
+                let replacement = if matches!(message, Message::ReplaceLocalPackage) {
+                    let Some(expected) = self.snapshot.plugins.as_ref().ok().and_then(|entries| entries.iter()
+                        .find(|entry| entry.id == preview.manifest.id)).and_then(|entry| entry.manifest.as_ref().ok())
+                        .filter(|manifest| manifest.version == preview.manifest.version).cloned() else {
+                        self.notice = Some(Err("Installed package changed; refresh and inspect again".into()));
+                        return Task::none();
+                    };
+                    Some(expected)
+                } else { None };
                 self.selected_plugin = Some(preview.manifest.id.clone());
                 self.detail_origin = Page::Installed;
                 self.advanced_open = false;
                 self.page = Page::PluginDetail;
                 self.saving = true;
                 self.notice = None;
-                return operation(move || local_plugins::install_for_user(&preview));
+                return operation(move || match replacement {
+                    Some(expected) => local_plugins::replace_local_for_user(&expected, &preview),
+                    None => local_plugins::install_for_user(&preview),
+                });
             }
             Message::RequestPluginChange(id, change) if !self.saving && !self.refreshing && self.page == Page::PluginDetail && self.selected_plugin.as_ref() == Some(&id) => {
                 self.pending_plugin_change = Some((id, change));

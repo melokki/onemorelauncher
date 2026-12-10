@@ -47,6 +47,10 @@ pub struct DeveloperSnapshot {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginQueryTiming {
     pub plugin: String,
+    #[serde(default)]
+    pub process_id: Option<u32>,
+    #[serde(default)]
+    pub reused_session: bool,
     pub queue_ms: f64,
     pub package_ms: f64,
     pub authorization_ms: f64,

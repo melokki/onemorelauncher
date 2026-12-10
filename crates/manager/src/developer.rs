@@ -68,10 +68,12 @@ fn resources() -> Result<String, String> {
             report.push_str(&format!("Plugin performance (since startup)\nActivation index: {}\nAccepted replies: {} · Failed replies: {}\n", ms(snapshot.activation_index_ms), snapshot.plugin_queries, snapshot.plugin_failures));
             for (label, timing) in [("First successful reply", snapshot.first_plugin_query), ("Latest successful reply", snapshot.last_plugin_query)] {
                 if let Some(timing) = timing {
-                    report.push_str(&format!("{label} · {}\nInput to accepted reply: {}\nWorker queue: {:.3} ms · Worker total: {:.3} ms\nPackage: {:.3} ms · Grants/settings: {:.3} ms\nProcess creation: {:.3} ms · Handshake: {:.3} ms\nQuery exchange: {:.3} ms · Artwork: {:.3} ms\n", timing.plugin, ms(timing.input_to_reply_ms), timing.queue_ms, timing.worker_ms, timing.package_ms, timing.authorization_ms, timing.spawn_ms, timing.handshake_ms, timing.query_ms, timing.artwork_ms));
+                    let process = timing.process_id.map_or_else(|| "unknown PID".into(), |pid| format!("PID {pid}"));
+                    let session = if timing.reused_session { "reused session" } else { "new process" };
+                    report.push_str(&format!("{label} · {} · {session} · {process} (at reply)\nInput to accepted reply: {}\nWorker queue: {:.3} ms · Worker total: {:.3} ms\nPackage: {:.3} ms · Grants/settings: {:.3} ms\nProcess creation: {:.3} ms · Handshake: {:.3} ms\nQuery exchange: {:.3} ms · Artwork: {:.3} ms\n", timing.plugin, ms(timing.input_to_reply_ms), timing.queue_ms, timing.worker_ms, timing.package_ms, timing.authorization_ms, timing.spawn_ms, timing.handshake_ms, timing.query_ms, timing.artwork_ms));
                 } else { report.push_str(&format!("{label}: Not measured yet\n")); }
             }
-            report.push_str("First/latest are observations, not controlled cold/warm benchmarks. Reply timing is not first paint. No query text is recorded.\n\n");
+            report.push_str("First/latest are observations, not controlled cold/warm benchmarks. Reply timing is not first paint. Process IDs refer to the reply, not live processes. No query text is recorded.\n\n");
         }
         Err(error) => report.push_str(&format!("Launcher PID unavailable: {error}\n\n")),
     }

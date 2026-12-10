@@ -133,7 +133,7 @@ fn plugin_dialog(app: &App, p: Palette) -> Option<Element<'_, Message>> {
             Change::Enable => ("Enable extension?", "Native code runs with your user permissions. Review requested host permissions below.", "Enable", false),
             Change::Disable => ("Disable extension?", "New queries and host actions will be blocked. Dismiss an active plugin view to cancel its work.", "Disable", false),
             Change::Uninstall => ("Uninstall extension?", "Remove the extension and its rollback package? Your preferences will be retained.", "Uninstall", true),
-            Change::Rollback => ("Restore previous version?", "Current settings must be compatible. Additional permissions require approval.", "Rollback", false),
+            Change::Rollback => ("Restore previous package?", "Current settings must be compatible. Same-version replacements and additional permissions require approval.", "Rollback", false),
         };
         (title, warning, label, Message::ConfirmPluginChange(id.clone(),*change), danger)
     };
@@ -512,8 +512,18 @@ fn local_installation(app: &App, p: Palette) -> Column<'_, Message> {
             .push(text(format!("{} · {} · {} bytes", manifest.id, manifest.version, preview.bytes)).size(m::BODY))
             .push(text(format!("Publisher (self-declared): {}", manifest.publisher)).size(m::BODY))
             .push(text(components::permissions(&manifest.capabilities)).size(m::BODY))
-            .push(description("Local, unverified package. Native plugins run with your account permissions. Install disabled, then explicitly enable only code you trust.", p))
-            .push(controls::control("Install disabled", Message::InstallPackage, editable, Variant::Primary, controls::STANDARD, p));
+            .push(description("Local, unverified package. Native plugins run with your account permissions. Explicitly enable only code you trust.", p));
+        match app.snapshot.plugins.as_ref() {
+            Ok(entries) => match entries.iter().find(|entry| entry.id == manifest.id) {
+                None => content = content.push(controls::control("Install disabled", Message::InstallPackage, editable, Variant::Primary, controls::STANDARD, p)),
+                Some(entry) if entry.manifest.as_ref().is_ok_and(|installed| installed.version == manifest.version) => {
+                    content = content.push(description("Replace this development build without uninstalling. Settings and shortcuts are retained; the previous package is kept for rollback. The replacement is installed disabled.", p))
+                        .push(controls::control("Replace local build (disabled)", Message::ReplaceLocalPackage, editable, Variant::Primary, controls::STANDARD, p));
+                }
+                Some(_) => content = content.push(description("A different version or invalid package is installed. Use the normal extension update or repair workflow.", p)),
+            },
+            Err(_) => content = content.push(description("Installed packages could not be inspected. Refresh before installing.", p)),
+        }
     }
     content.push(divider(p)).push(description("Use Extensions for official source-based installation.", p))
 }

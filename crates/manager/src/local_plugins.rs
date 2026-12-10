@@ -93,8 +93,8 @@ fn preserve_grant(old: &Manifest, new: &Manifest, approvals: &Approvals) -> bool
 }
 
 fn swap(paths: &Paths, expected: &Manifest, candidate: &Preview) -> io::Result<bool> {
-    if expected.id != candidate.manifest.id || expected.version == candidate.manifest.version {
-        return Err(invalid("Expected a different version of the same plugin"));
+    if expected.id != candidate.manifest.id {
+        return Err(invalid("Expected the same plugin ID"));
     }
     let root = paths.config.join("plugins");
     let dest = root.join(&expected.id);
@@ -104,7 +104,10 @@ fn swap(paths: &Paths, expected: &Manifest, candidate: &Preview) -> io::Result<b
     oml_plugin_config::load_settings(paths, &candidate.manifest)?;
     let staged = stage(paths, candidate)?;
     let mut approvals = Approvals::load(paths)?;
-    let keep_enabled = preserve_grant(expected, &candidate.manifest, &approvals);
+    // Same-version replacement is an explicit local development operation.
+    // Never implicitly authorize a different executable under the same grant.
+    let keep_enabled = expected.version != candidate.manifest.version
+        && preserve_grant(expected, &candidate.manifest, &approvals);
     let original_approvals = approvals.clone();
     let old_backup = staged.0.with_extension("previous");
     let had_backup = match fs::symlink_metadata(&backup) {
@@ -151,6 +154,15 @@ pub fn update_for_user(expected: &Manifest, candidate: &Preview) -> Result<Strin
     if !crate::marketplace::newer(&expected.version, &candidate.manifest.version) { return Err("Update must be a newer version".into()); }
     let enabled = swap(&paths, expected, candidate).map_err(|e| e.to_string())?;
     Ok(format!("{} updated to {}. Previous package retained. {}{}", candidate.manifest.name, candidate.manifest.version, if enabled { "Enabled." } else { "Disabled; enable to approve capabilities." }, refresh_shortcuts()))
+}
+
+pub fn replace_local_for_user(expected: &Manifest, candidate: &Preview) -> Result<String, String> {
+    if expected.id != candidate.manifest.id || expected.version != candidate.manifest.version {
+        return Err("Local replacement requires the same plugin ID and version".into());
+    }
+    let paths = Paths::for_user().map_err(|e| e.to_string())?;
+    swap(&paths, expected, candidate).map_err(|e| e.to_string())?;
+    Ok(format!("{} replaced locally. Previous package retained; settings and shortcuts retained. Enable the new build to approve capabilities.{}", candidate.manifest.name, refresh_shortcuts()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,13 +232,12 @@ pub fn change_for_user(manifest: &Manifest, action: Change) -> Result<String, St
         Change::Enable => "Plugin enabled. Available on the next query.",
         Change::Disable => "Plugin disabled. New queries and host actions are blocked; dismiss an existing plugin view to cancel its work.",
         Change::Uninstall => "Plugin removed. Settings retained.",
-        Change::Rollback => "Previous package restored. Settings retained; check activation.",
+        Change::Rollback => "Previous package restored. Settings retained; check activation and enable if needed.",
     };
     Ok(format!("{notice}{cleanup}{}", refresh_shortcuts()))
 }
 
 fn refresh_shortcuts() -> &'static str {
-    if !cfg!(target_os = "macos") { return ""; }
     use oml_ipc::{Command, ipc::{Endpoint, Instance}};
     match Endpoint::for_user().and_then(|endpoint| match endpoint.acquire(false)? {
         Instance::Existing => endpoint.send(Command::ApplyPreferences),
@@ -234,7 +245,7 @@ fn refresh_shortcuts() -> &'static str {
         Instance::Primary(_) => unreachable!("client-only endpoint"),
     }) {
         Ok(()) => "",
-        Err(_) => " Shortcut refresh not confirmed; reload or restart the launcher.",
+        Err(_) => " Launcher refresh not confirmed; reload or restart the launcher.",
     }
 }
 
@@ -313,6 +324,16 @@ mod tests {
         assert!(install(&paths, &preview).is_err());
         change(&paths, &preview.manifest, Change::Enable).unwrap();
         assert!(Approvals::load(&paths).unwrap().capabilities(&preview.manifest).is_some());
+        fs::write(source.join("peer"), "replacement executable").unwrap();
+        let replacement = inspect(&source).unwrap();
+        assert!(!swap(&paths, &preview.manifest, &replacement).unwrap());
+        let installed = paths.config.join("plugins").join(&preview.manifest.id);
+        assert_eq!(fs::read_to_string(installed.join("peer")).unwrap(), "replacement executable");
+        assert!(Approvals::load(&paths).unwrap().capabilities(&preview.manifest).is_none());
+        change(&paths, &replacement.manifest, Change::Enable).unwrap();
+        change(&paths, &replacement.manifest, Change::Rollback).unwrap();
+        assert_eq!(fs::read_to_string(installed.join("peer")).unwrap(), "not a program");
+        assert!(Approvals::load(&paths).unwrap().capabilities(&preview.manifest).is_none());
         change(&paths, &preview.manifest, Change::Disable).unwrap();
         assert!(Approvals::load(&paths).unwrap().capabilities(&preview.manifest).is_none());
         let settings = paths.config.join("plugin-settings/org.example.test.ron");
