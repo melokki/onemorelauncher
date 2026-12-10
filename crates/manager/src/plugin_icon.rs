@@ -19,6 +19,12 @@ pub fn decode(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
     Some(iced::widget::image::Handle::from_rgba(w,h,rgba.into_raw()))
 }
 
+/// Both sources have already passed bounded PNG validation. Prefer the installed
+/// artwork, but older installed versions may not supply one yet.
+pub fn preferred<'a>(installed: Option<&'a [u8]>, offered: Option<&'a [u8]>) -> Option<&'a [u8]> {
+    installed.or(offered)
+}
+
 /// Invalid or missing icons are presentation failures, not installation failures.
 pub fn read(path: &Path) -> Option<Vec<u8>> {
     let meta = fs::symlink_metadata(path).ok()?;
@@ -48,6 +54,15 @@ pub(crate) fn test_png(w: u32, h: u32, shade: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn available_artwork_is_used_for_an_older_installed_package() {
+        let installed = test_png(16, 16, 128);
+        let available = test_png(16, 16, 255);
+        assert_eq!(preferred(None, Some(&available)), Some(available.as_slice()));
+        assert_eq!(preferred(Some(&installed), Some(&available)), Some(installed.as_slice()));
+        assert_eq!(preferred(Some(&installed), None), Some(installed.as_slice()));
+        assert_eq!(preferred(None, None), None);
+    }
     #[test]
     fn bounds_and_format_are_checked() {
         assert!(decode(&test_png(128,128,255)).is_some());

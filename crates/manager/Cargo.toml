@@ -13,7 +13,7 @@ oml-plugin-sdk.workspace = true
 oml-config.workspace = true
 oml-ipc.workspace = true
 oml-design-system.workspace = true
-iced.workspace = true
+iced = { workspace = true, features = ["advanced"] }
 image = { workspace = true, features = ["png"] }
 serde.workspace = true
 serde_json.workspace = true

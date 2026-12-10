@@ -75,7 +75,7 @@ pub enum Message {
     MarketplaceRefresh, MarketplaceLoaded(Result<Catalogue, String>),
     MarketplaceSelect(String), MarketplaceCancelReview, MarketplaceInstall(String, bool),
     MarketplaceUpdateAll, MarketplaceConfirmAll,
-    ExtensionSearch(String), ToggleAdvanced, ToggleBuildLogs, DismissNotice(u64, String), DismissCurrentNotice, RequestPluginDefaults, CancelDialog, Quit,
+    ExtensionSearch(String), ToggleAdvanced, ToggleBuildLogs, DismissNotice(u64, String), DismissCurrentNotice, RequestPluginDefaults, CancelDialog, FocusNext(bool), Quit,
     MarketplaceProgress(u64, String), MarketplaceFinished(Box<Snapshot>, Result<String, String>),
     MarketplaceCancel, MarketplaceClearCache, MarketplaceConfirmClearCache, MarketplaceCancelClearCache,
     PackagePath(String), InspectPackage, PackageInspected(Result<Box<Preview>, String>), InstallPackage,
@@ -157,8 +157,9 @@ pub fn run(page: Page, listener: UnixListener, start_launcher: bool) -> iced::Re
         .subscription(|_: &App| Subscription::batch([
             window::close_events().map(Message::Closed),
             window::close_requests().map(Message::Closed),
-            iced::event::listen_with(|event, _, _| match event {
+            iced::event::listen_with(|event, status, _| match event {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), repeat: false, .. }) => Some(Message::CancelDialog),
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab), modifiers, repeat: false, .. }) if status == iced::event::Status::Ignored => Some(Message::FocusNext(modifiers.shift())),
                 _ => None,
             }),
         ]))
@@ -236,6 +237,7 @@ impl App {
             Message::DeveloperCopy(benchmark) => return iced::clipboard::write(if benchmark { self.developer.benchmark.clone() } else { self.developer.resources.clone() }),
             Message::RequestPluginDefaults if !self.saving && !self.refreshing && self.page == Page::PluginDetail && !self.plugin_dirty() => self.confirm_plugin_defaults = true,
             Message::CancelDialog => { self.pending_plugin_change = None; self.confirm_plugin_defaults = false; }
+            Message::FocusNext(reverse) => return if reverse { iced::widget::operation::focus_previous() } else { iced::widget::operation::focus_next() },
             Message::DismissCurrentNotice => self.notice = None,
             Message::ToggleAdvanced => self.advanced_open = !self.advanced_open,
             Message::ToggleBuildLogs => self.build_logs_open = !self.build_logs_open,
