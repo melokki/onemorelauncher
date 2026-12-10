@@ -109,3 +109,30 @@ alive until its first action, another query or dismissal. `Done`, `CopyText`,
 `ReplaceQuery`, same-plugin `Navigate` and authorized HTTP(S) URL outcomes are supported.
 Numeric quick selection, persistent sessions and background plugins are deferred. Descendant
 processes are not contained; only trusted local plugins should be used.
+
+## Named commands (Agenda milestone, batch 2)
+
+The host supports explicit command invocation using the existing contextual CLI:
+
+```text
+oml open --plugin org.example.fixture --command schedule
+```
+
+The optional `--command` argument selects a declared command ID. It cannot be
+combined with `--mode`. Query text is optional. The private IPC activation
+payload adds an optional command field; legacy activations omit it. The CLI
+acknowledges queueing, not successful execution. A fresh approved package and
+its current manifest are checked on the worker before a process is started.
+Unknown/removed commands, invalid declarations and disabled plugins fail closed.
+The current result view shows the explicit plugin query and command ID; editing
+that query retains the command, and a plugin Navigate outcome replaces it with
+the requested mode. Dedicated views, command search and global shortcut
+registration are not implemented yet. Existing Calculator activation is unchanged.
+
+The optional development fixture now declares `schedule`. Build and install it
+using the existing fixture instructions (or use an isolated test configuration),
+then invoke the above command. It should show `Fixture schedule` even without
+query text. Try an unknown command ID and verify the error; disable the fixture
+and verify the command is rejected. No calendar data or Agenda binary is required.
+Use `just test-sdk`, `cargo test -p oml-ipc`, `cargo test -p one-more-launcher`,
+and `just test-runtime` for regression coverage.

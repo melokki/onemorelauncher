@@ -125,3 +125,64 @@ fn settings_are_optional_in_existing_wire_queries() {
     assert!(encoded.contains(r#""settings":{"precision":{"Integer":12}}"#));
     assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), request);
 }
+
+#[test]
+fn commands_are_optional_and_legacy_manifest_encoding_is_unchanged() {
+    let manifest = Manifest::from_reader(EXAMPLE.as_bytes()).unwrap();
+    assert!(manifest.commands.is_empty());
+    assert!(!ron::to_string(&manifest).unwrap().contains("commands:"));
+    assert!(manifest.command("schedule").is_none());
+}
+
+#[test]
+fn declared_commands_round_trip_and_default_to_no_shortcut() {
+    let input = r#"(id: "org.example.agenda", name: "Agenda", version: "0.1.0", publisher: "Tests", description: "Schedule", protocol: 1, executable: "peer", lifecycle: OnDemand, activation: [Explicit], commands: [(id: "schedule", title: "Open Agenda", description: "View schedule", mode: "agenda-view"), (id: "today", title: "Today", description: "View today", mode: "today", global_shortcut: true)])"#;
+    let manifest = Manifest::from_reader(input.as_bytes()).unwrap();
+    let command = manifest.command("schedule").unwrap();
+    assert_eq!(command.mode, "agenda-view");
+    assert!(!command.global_shortcut);
+    assert!(manifest.command("today").unwrap().global_shortcut);
+    assert_eq!(manifest, Manifest::from_reader(ron::to_string(&manifest).unwrap().as_bytes()).unwrap());
+    let unknown = input.replace("global_shortcut: true", "shortcut: true");
+    assert!(Manifest::from_reader(unknown.as_bytes()).is_err());
+}
+
+#[test]
+fn command_validation_rejects_ambiguous_or_unbounded_declarations() {
+    use oml_plugin_sdk::manifest::{Activation, PluginCommand, MAX_COMMANDS};
+    let mut base = Manifest::from_reader(EXAMPLE.as_bytes()).unwrap();
+    base.commands.push(PluginCommand {
+        id: "schedule".into(), title: "Open Agenda".into(), description: "View schedule".into(), mode: "agenda-view".into(), global_shortcut: true,
+    });
+    assert!(base.validate().is_ok());
+    let mut invalid = base.clone();
+    invalid.commands.push(base.commands[0].clone());
+    assert!(invalid.validate().is_err());
+    for id in ["", "../bad", "Upper", "bad mode"] {
+        let mut invalid = base.clone();
+        invalid.commands[0].id = id.into();
+        assert!(invalid.validate().is_err());
+        let mut invalid = base.clone();
+        invalid.commands[0].mode = id.into();
+        assert!(invalid.validate().is_err());
+    }
+    let mut invalid = base.clone();
+    invalid.commands[0].title = " ".into();
+    assert!(invalid.validate().is_err());
+    let mut invalid = base.clone();
+    invalid.commands[0].description = "a".repeat(513);
+    assert!(invalid.validate().is_err());
+    let mut invalid = base.clone();
+    invalid.commands[0].title = "Open\nAgenda".into();
+    assert!(invalid.validate().is_err());
+    let mut invalid = base.clone();
+    invalid.commands = (0..=MAX_COMMANDS).map(|i| PluginCommand { id: format!("cmd-{i}"), ..base.commands[0].clone() }).collect();
+    assert!(invalid.validate().is_err());
+    let mut invalid = base.clone();
+    invalid.activation = vec![Activation::Prefix("agenda".into())];
+    assert!(invalid.validate().is_err());
+    let mut invalid = base;
+    invalid.lifecycle = Lifecycle::Background;
+    invalid.capabilities.push(Capability::Background);
+    assert!(invalid.validate().is_err());
+}

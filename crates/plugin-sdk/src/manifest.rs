@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt, io::Read};
 
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+pub const MAX_COMMANDS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +22,22 @@ pub struct Manifest {
     #[serde(default)]
     pub activation: Vec<Activation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<PluginCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<crate::settings::Setting>,
+}
+
+/// Named entry point into a plugin. Declaring a command neither executes it
+/// nor grants permissions or reserves a keyboard shortcut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCommand {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub mode: String,
+    #[serde(default)]
+    pub global_shortcut: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +92,10 @@ fn valid_text(value: &str, max: usize) -> bool {
 }
 
 impl Manifest {
+    pub fn command(&self, id: &str) -> Option<&PluginCommand> {
+        self.commands.iter().find(|command| command.id == id)
+    }
+
     pub fn from_reader(reader: impl Read) -> Result<Self, ManifestError> {
         let mut bytes = Vec::new();
         reader.take((MAX_MANIFEST_BYTES + 1) as u64).read_to_end(&mut bytes)
@@ -120,6 +140,22 @@ impl Manifest {
                 && (prefix.is_empty() || prefix.len() > 32 || !prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
             {
                 return Err(invalid("prefix must be a lowercase ASCII token"));
+            }
+        }
+        if self.commands.len() > MAX_COMMANDS {
+            return Err(invalid("too many plugin commands (maximum 16)"));
+        }
+        if !self.commands.is_empty() && (!self.activation.contains(&Activation::Explicit)
+            || self.lifecycle == Lifecycle::Background) {
+            return Err(invalid("commands require explicit activation and a foreground lifecycle"));
+        }
+        let mut command_ids = HashSet::new();
+        for command in &self.commands {
+            if !valid_id(&command.id) || !command_ids.insert(&command.id) || !valid_id(&command.mode) {
+                return Err(invalid("invalid or duplicate command ID or invalid command mode"));
+            }
+            if !valid_text(&command.title, 128) || !valid_text(&command.description, 512) {
+                return Err(invalid("invalid command title or description"));
             }
         }
         crate::settings::validate_schema(&self.settings).map_err(invalid)?;

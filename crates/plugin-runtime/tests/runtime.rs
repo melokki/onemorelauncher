@@ -43,6 +43,15 @@ fn discovers_without_starting_and_rejects_disabled_or_background() {
 }
 
 #[test]
+fn named_mode_accepts_an_empty_query_without_changing_protocol() {
+    let fixture = Fixture::new("normal", "OnDemand", "ClipboardWrite");
+    let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);
+    let cancel = Cancellation::default();
+    let batch = session.query(Query { mode: Some("schedule".into()), ..query("") }, &cancel).unwrap();
+    assert_eq!(batch.items[0].title, "Fixture schedule");
+}
+
+#[test]
 fn handshake_query_latest_action_and_shutdown() {
     let fixture = Fixture::new("normal", "Session", "ClipboardWrite");
     let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);

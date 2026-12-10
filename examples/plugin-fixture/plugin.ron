@@ -9,6 +9,9 @@
     lifecycle: OnDemand,
     capabilities: [ClipboardWrite, InvocationContext],
     activation: [Explicit],
+    commands: [
+        (id: "schedule", title: "Open fixture", description: "Test a named entry point without search text.", mode: "schedule", global_shortcut: true),
+    ],
     settings: [
         (id: "precision", label: "Example precision", description: "A test value echoed in the result subtitle.", kind: Integer(min: 1, max: 15), default: Integer(8)),
         (id: "enabled", label: "Example toggle", kind: Boolean, default: Boolean(true)),

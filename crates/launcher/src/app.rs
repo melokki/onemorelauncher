@@ -799,6 +799,7 @@ impl App {
                     && let Some(previous) = &self.plugins.active
                     && previous.plugin == value.plugin
                 {
+                    value.command.clone_from(&previous.command);
                     value.mode.clone_from(&previous.mode);
                     value.cwd.clone_from(&previous.cwd);
                     value.arguments.clone_from(&previous.arguments);
@@ -881,6 +882,8 @@ impl App {
                     }
                     Ok(Outcome::Navigate { mode, query }) => {
                         if let Some(mut value) = self.plugins.active.clone() {
+                            // Navigate is a new mode, not a request to reopen the entry command.
+                            value.command = None;
                             value.mode = Some(mode);
                             value.query = query;
                             self.open_plugin(value)

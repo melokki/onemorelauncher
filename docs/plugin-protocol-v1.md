@@ -46,3 +46,36 @@ The SDK defaults missing maps to empty and omits empty maps when encoding.
 See [plugin settings](plugin-settings.md) for the RON schema, JSON values,
 compatibility rules and limits. Settings-bearing plugins require the updated
 SDK. Settings-free peers retain their original wire representation.
+
+### Declarative commands (Agenda milestone, batch 2)
+
+A manifest may declare up to 16 independently invokable foreground commands:
+
+```ron
+commands: [
+    (
+        id: "schedule",
+        title: "Open Agenda",
+        description: "View your upcoming calendar events",
+        mode: "schedule",
+        global_shortcut: true,
+    ),
+],
+```
+
+IDs are stable within the plugin; use the pair `(plugin ID, command ID)` as
+command identity. IDs and modes use the existing ASCII identifier validation.
+Titles and descriptions are required, bounded to 128 and 512 UTF-8 bytes
+respectively, and may not contain control characters. Duplicate IDs are rejected.
+Commands require `Explicit` activation and a foreground lifecycle. Multiple
+commands may target the same mode. `global_shortcut` defaults to false and only
+advertises eligibility; it does not reserve a key, enable a plugin or run it.
+The host owns shortcut assignments in a later batch.
+
+Omitting `commands` preserves existing manifests and their serialized shape.
+Older hosts with strict manifest parsing cannot read manifests containing the new
+field. Install the updated host before distributing a command-bearing plugin.
+The plugin wire protocol remains version 1: the host resolves a command against
+the current approved manifest and sends the existing `Query` with the declared
+mode and an empty text value unless the caller supplied text. The command ID is
+not a new wire field in `Query`. No new permissions or host effects are granted.

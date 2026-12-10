@@ -34,7 +34,7 @@ fn main() -> io::Result<()> {
                 }
                 if id.ends_with("malformed") { output.write_all(b"not-json\n")?; output.flush()?; continue; }
                 ResponseMessage::Results { items: vec![SearchResult {
-                    id: "answer".into(), title: query.text, subtitle: query.settings.get("precision").map(|value| format!("{value:?}")), preview: None,
+                    id: "answer".into(), title: if query.text.is_empty() && query.mode.as_deref() == Some("schedule") { "Fixture schedule".into() } else { query.text }, subtitle: query.settings.get("precision").map(|value| format!("{value:?}")), preview: None,
                     actions: vec![Action { id: "copy".into(), label: "Copy".into() }, Action { id: "done".into(), label: "Finish without copying".into() }],
                 }] }
             }

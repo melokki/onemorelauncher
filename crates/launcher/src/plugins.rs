@@ -7,7 +7,7 @@ use oml_plugin_config::approvals::Approvals;
 use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
-    manifest::{Capability, valid_id},
+    manifest::{Capability, Manifest, valid_id},
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult},
 };
 use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
@@ -23,6 +23,12 @@ fn approval(paths: &Paths, package: &Package) -> Result<Approval, String> {
 
 pub fn validate_activation(value: &PluginActivation) -> Result<(), String> {
     if !valid_id(&value.plugin) { return Err("Invalid plugin ID".into()); }
+    if value.command.as_ref().is_some_and(|id| !valid_id(id)) {
+        return Err("Invalid plugin command ID".into());
+    }
+    if value.command.is_some() && value.mode.is_some() {
+        return Err("A plugin command and explicit mode cannot be combined".into());
+    }
     if value.cwd.as_ref().is_some_and(|cwd| !Path::new(cwd).is_absolute()) {
         return Err("Context directory must be absolute".into());
     }
@@ -37,12 +43,26 @@ fn to_query(value: &PluginActivation) -> Query {
     Query { text: value.query.clone(), mode: value.mode.clone(), limit: LIMIT, context, settings: Default::default() }
 }
 
+// A command is resolved on the worker, after package and approval checks.
+// Do not accept a caller-supplied mode in place of its declared mode.
+fn resolve_query(value: &PluginActivation, manifest: &Manifest, trigger: &Trigger) -> Result<Query, String> {
+    let mut query = to_query(value);
+    if let Some(id) = &value.command {
+        if *trigger != Trigger::Explicit || manifest.id != value.plugin {
+            return Err("Plugin commands require explicit activation".into());
+        }
+        let command = manifest.command(id).ok_or_else(|| format!("Plugin command {id} is no longer available"))?;
+        query.mode = Some(command.mode.clone());
+    }
+    Ok(query)
+}
+
 pub fn parse_query(text: &str) -> Option<PluginActivation> {
     let text = text.strip_prefix('@')?;
     // Require a separator: don't launch anything while the user is typing an ID.
     let (plugin, query) = text.split_once(' ')?;
     if !valid_id(plugin) { return None; }
-    Some(PluginActivation { plugin: plugin.into(), mode: None, query: query.into(), cwd: None, arguments: Default::default() })
+    Some(PluginActivation { plugin: plugin.into(), command: None, mode: None, query: query.into(), cwd: None, arguments: Default::default() })
 }
 
 pub fn display_query(value: &PluginActivation) -> String {
@@ -103,7 +123,7 @@ fn query_task(paths: Paths, value: PluginActivation, trigger: Trigger, generatio
             }
             let settings = oml_plugin_config::load_settings(&paths, package.manifest()).map_err(|error| error.to_string())?;
             if !trigger.allowed(package.manifest(), &settings) { return Err("Plugin no longer allows this activation; reopen the launcher".into()); }
-            let mut query = to_query(&value);
+            let mut query = resolve_query(&value, package.manifest(), &trigger)?;
             query.settings = settings.clone();
             #[cfg(feature = "dev-tools")]
             { timing.authorization_ms = phase.elapsed().as_secs_f64() * 1000.0; }
@@ -294,6 +314,30 @@ mod tests {
         assert!(cancel.is_cancelled());
         assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
         assert!(search.worker_control.is_none());
+    }
+
+    #[test]
+    fn command_resolution_uses_current_manifest_and_existing_query_wire_shape() {
+        let manifest = Manifest::from_reader(include_str!("../../../examples/plugin-fixture/plugin.ron").as_bytes()).unwrap();
+        let mut activation = parse_query("@org.example.fixture ").unwrap();
+        activation.command = Some("schedule".into());
+        assert!(validate_activation(&activation).is_ok());
+        let query = resolve_query(&activation, &manifest, &Trigger::Explicit).unwrap();
+        assert_eq!(query.text, "");
+        assert_eq!(query.mode.as_deref(), Some("schedule"));
+        assert!(query.context.is_none());
+        assert!(Request { id: 1, message: RequestMessage::Query(query) }.validate().is_ok());
+        assert!(resolve_query(&activation, &manifest, &Trigger::MathExpression).is_err());
+        let mut changed = manifest.clone();
+        changed.commands.clear();
+        assert!(resolve_query(&activation, &changed, &Trigger::Explicit).is_err());
+        changed = manifest.clone();
+        changed.commands[0].mode = "new-mode".into();
+        assert_eq!(resolve_query(&activation, &changed, &Trigger::Explicit).unwrap().mode.as_deref(), Some("new-mode"));
+        changed.id = "org.example.other".into();
+        assert!(resolve_query(&activation, &changed, &Trigger::Explicit).is_err());
+        activation.mode = Some("other".into());
+        assert!(validate_activation(&activation).is_err());
     }
 
     #[test]

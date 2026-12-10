@@ -70,6 +70,9 @@ const MAX_ACTIVATION: usize = 32 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct PluginActivation {
     pub plugin: String,
+    /// Host resolves the command against the current approved manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     pub mode: Option<String>,
     pub query: String,
     pub cwd: Option<String>,
@@ -543,13 +546,24 @@ mod tests {
     }
 
     #[test]
+    fn named_activation_preserves_legacy_json_and_round_trips() {
+        let old = r#"{"plugin":"org.example.fixture","mode":null,"query":"","cwd":null,"arguments":{}}"#;
+        let mut activation: PluginActivation = serde_json::from_str(old).unwrap();
+        assert!(activation.command.is_none());
+        assert_eq!(serde_json::to_string(&activation).unwrap(), old);
+        activation.command = Some("schedule".into());
+        let encoded = serde_json::to_string(&activation).unwrap();
+        assert_eq!(serde_json::from_str::<PluginActivation>(&encoded).unwrap(), activation);
+    }
+
+    #[test]
     fn contextual_activation_round_trips() {
         let temp = Temp::new();
         let endpoint = Endpoint::new(temp.0.clone()).unwrap();
         let Instance::Primary(primary) = endpoint.acquire(true).unwrap() else { panic!("expected primary") };
         let listener = primary.listener().unwrap();
         let activation = PluginActivation {
-            plugin: "org.example.fixture".into(), mode: Some("workspaces".into()), query: "hello world".into(),
+            plugin: "org.example.fixture".into(), command: None, mode: Some("workspaces".into()), query: "hello world".into(),
             cwd: Some("/tmp/project".into()), arguments: [("pane".into(), "%12".into())].into(),
         };
         let expected = activation.clone();

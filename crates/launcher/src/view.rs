@@ -100,6 +100,7 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
     let name = state.presentation.as_ref().map_or(name_hint.unwrap_or("Extension"), |value| value.name.as_str());
     let heading = state.active.as_ref().map_or_else(|| name.to_owned(), |value| {
         let mut heading = shorten(name, 44);
+        if let Some(command) = &value.command { heading.push_str(&format!(" · {}", shorten(command, 24))); }
         if let Some(mode) = &value.mode { heading.push_str(&format!(" · {}", shorten(mode, 24))); }
         if let Some(cwd) = &value.cwd { heading.push_str(&format!(" · {}", shorten(cwd, 40))); }
         heading

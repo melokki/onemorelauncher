@@ -87,7 +87,7 @@ impl ActivationIndex {
 }
 
 fn activation(id: &str, query: &str) -> PluginActivation {
-    PluginActivation { plugin: id.into(), query: query.into(), mode: None, cwd: None, arguments: Default::default() }
+    PluginActivation { plugin: id.into(), command: None, query: query.into(), mode: None, cwd: None, arguments: Default::default() }
 }
 
 /// Recognition, not evaluation. Accept only complete arithmetic-looking input;
