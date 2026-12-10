@@ -1,6 +1,7 @@
 #[cfg(feature = "dev-tools")]
 mod developer;
 mod app;
+mod components;
 mod preferences;
 mod plugin_settings;
 mod local_plugins;

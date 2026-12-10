@@ -93,3 +93,22 @@ Manager window alone leaves the launcher running. Escape only dismisses the laun
 
 Binary distribution, custom Git repositories and same-version source rebuilds are
 not included in this batch. The local package action remains available from Extensions.
+
+### Manager interaction refinements (Batch 20.1)
+
+- Initial loading, empty, search, update and unavailable-catalogue states have
+  theme-aware illustrations. Refreshing existing data leaves the list visible.
+- Click an installed extension row to open its preferences; return to the original
+  list filter. Manual local installation and cache management are under the overflow action.
+- Boolean, choice and small-range integer changes save on selection, with validated
+  atomic persistence. Text and large-range integer inputs use Apply/Enter or Discard;
+  unapplied text is discarded on leaving the page. Other settings are temporarily
+  disabled while a text draft is pending. Restore defaults saves immediately.
+- Source builds retain the list and show the actual current operation stage; expand
+  Details for bounded logs. There is no estimated compilation percentage. Successful
+  builds keep the current page; ordinary success messages expire after five seconds.
+  Warnings/errors remain visible. Build measurements remain in the developer lab.
+- Artwork is generated and cached in Manager using the existing RGBA image widget,
+  with no additional renderer feature or package dependency. Calculator has a built-in
+  presentation icon; other plugins use the generic package icon until icon metadata
+  is defined. The resident launcher and plugin protocol are unchanged.
