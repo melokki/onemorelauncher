@@ -51,7 +51,7 @@ pub fn icon(label: &'static str, message: Message, enabled: bool, p: Palette) ->
 pub fn select_style(p: Palette, status: iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
     use iced::widget::pick_list::Status;
     iced::widget::pick_list::Style {
-        text_color: if status == Status::Disabled { p.muted } else { p.foreground },
+        text_color: p.foreground,
         placeholder_color: p.muted,
         handle_color: p.muted,
         background: p.surface.into(),
