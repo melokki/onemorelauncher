@@ -19,6 +19,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => (Page::General, true),
         Some("settings") => (Page::General, false),
         Some("marketplace") => (Page::Discover, false),
+        Some("quit") => {
+            if args.next().is_some() { return Err("quit accepts no arguments".into()); }
+            // Manager-only shutdown. Do not send Quit to the launcher endpoint.
+            let endpoint = Endpoint::for_manager()?;
+            endpoint.quit_if_running()?;
+            endpoint.wait_stopped(std::time::Duration::from_secs(30))?;
+            return Ok(());
+        }
         Some("--check-stopped") => {
             if args.next().is_some() { return Err("--check-stopped accepts no arguments".into()); }
             for endpoint in [Endpoint::for_user()?, Endpoint::for_manager()?] {
@@ -29,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("--help" | "-h") => {
-            println!("Usage: one-more-launcher-manager [settings|marketplace|--check-stopped]");
+            println!("Usage: one-more-launcher-manager [settings|marketplace|quit|--check-stopped]");
             return Ok(());
         }
         Some(value) => return Err(format!("unknown argument: {value}").into()),

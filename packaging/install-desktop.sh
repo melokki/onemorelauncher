@@ -16,25 +16,38 @@ done
 platform=$(uname -s)
 bin=$HOME/.local/bin
 app=$HOME/Applications/One\ More\ Launcher.app
+manager_app=$HOME/Applications/One\ More\ Launcher\ Manager.app
 macos=$app/Contents/MacOS
+manager_macos=$manager_app/Contents/MacOS
+branding=$(cd "$(dirname "$0")/../assets/branding/generated" && pwd)
 case $platform in Darwin|Linux) ;; *) fail "Unsupported platform: $platform";; esac
 # Refuse unexpected directories or symlinks at our two reserved CLI paths.
 for name in "$launcher" "$manager"; do
     path=$bin/$name
     if [ -L "$path" ]; then
-        [ "$platform" = Darwin ] && [ "$(readlink "$path")" = "$macos/$name" ] || fail "Unexpected symlink: $path"
+        [ "$platform" = Darwin ] || fail "Unexpected symlink: $path"
+        target=$(readlink "$path")
+        # Accept the legacy shared-bundle Manager link during migration.
+        if [ "$target" != "$macos/$name" ] && { [ "$name" != "$manager" ] || [ "$target" != "$manager_macos/$name" ]; }; then
+            fail "Unexpected symlink: $path"
+        fi
     elif [ -e "$path" ] && [ ! -f "$path" ]; then
         fail "Not a regular file: $path"
     fi
 done
 if [ "$platform" = Darwin ]; then
-    if [ -e "$app" ] || [ -L "$app" ]; then
-        [ ! -L "$app" ] && [ -d "$app" ] && [ -f "$app/Contents/Resources/oml-local-install" ] && [ ! -L "$app/Contents/Resources/oml-local-install" ] || fail "Not an installer-managed bundle: $app"
-        [ "$(cat "$app/Contents/Resources/oml-local-install")" = 'one-more-launcher-local-v1' ] || fail "Unknown bundle ownership marker: $app"
-    fi
+    for bundle in "$app" "$manager_app"; do
+        if [ -e "$bundle" ] || [ -L "$bundle" ]; then
+            [ ! -L "$bundle" ] && [ -d "$bundle" ] && [ -f "$bundle/Contents/Resources/oml-local-install" ] && [ ! -L "$bundle/Contents/Resources/oml-local-install" ] || fail "Not an installer-managed bundle: $bundle"
+            [ "$(cat "$bundle/Contents/Resources/oml-local-install")" = 'one-more-launcher-local-v1' ] || fail "Unknown bundle ownership marker: $bundle"
+        fi
+    done
+    [ -s "$branding/app-icon.icns" ] || fail 'Missing generated macOS icon.'
 else
     case ${XDG_DATA_HOME:-} in /*) data=$XDG_DATA_HOME;; *) data=$HOME/.local/share;; esac
     desktop=$data/applications/local.one-more-launcher.desktop
+    desktop_icon=$data/applications/local.one-more-launcher.png
+    [ -s "$branding/app-icon.png" ] || fail 'Missing generated desktop icon.'
     # Same conservative path policy as the existing XDG login entry.
     if ! printf '%s\n' "$bin" | LC_ALL=C grep -Eq '^[ -~]+$' || printf '%s' "$bin" | LC_ALL=C grep -q '["\\$`%]' || [ "$(printf '%s' "$bin" | LC_ALL=C tr -d '[:cntrl:]')" != "$bin" ]; then
         fail 'Linux desktop entry requires an ASCII executable path without control characters, quotes, backslashes, dollar signs, backticks or percent signs.'
@@ -42,6 +55,12 @@ else
     if [ -e "$desktop" ] || [ -L "$desktop" ]; then
         [ ! -L "$desktop" ] && [ -f "$desktop" ] && grep -qx 'X-OneMoreLauncher-Managed=true' "$desktop" || fail "Not an installer-managed desktop entry: $desktop"
     fi
+    if [ -e "$desktop_icon" ] || [ -L "$desktop_icon" ]; then
+        [ ! -L "$desktop_icon" ] && [ -f "$desktop_icon" ] && [ -f "$desktop" ] || fail "Not an installer-managed icon: $desktop_icon"
+    fi
+    # Icon is an absolute path in the desktop file; reject escapes/newlines.
+    case $desktop_icon in *\\*) fail 'Unsupported icon path';; esac
+    [ "$(printf '%s' "$desktop_icon" | LC_ALL=C tr -d '[:cntrl:]')" = "$desktop_icon" ] || fail 'Unsupported icon path'
 fi
 mkdir -p "$bin"
 stage=$(mktemp -d "$bin/.oml-install.XXXXXXXX")
@@ -52,7 +71,9 @@ desktop_stage=
 committed=false
 cli_touched=false
 app_touched=false
+manager_touched=false
 desktop_touched=false
+icon_touched=false
 cleanup() {
     status=$?
     trap - EXIT HUP INT TERM
@@ -73,6 +94,20 @@ cleanup() {
                 rm -rf "$app" && mv "$app_stage/previous.app" "$app" || rollback_failed=true
             elif [ -f "$app_stage/absent" ]; then
                 rm -rf "$app" || rollback_failed=true
+            fi
+        fi
+        if [ "$manager_touched" = true ]; then
+            if [ -d "$app_stage/previous-manager.app" ]; then
+                rm -rf "$manager_app" && mv "$app_stage/previous-manager.app" "$manager_app" || rollback_failed=true
+            elif [ -f "$app_stage/manager-absent" ]; then
+                rm -rf "$manager_app" || rollback_failed=true
+            fi
+        fi
+        if [ "$icon_touched" = true ]; then
+            if [ -f "$desktop_stage/previous-icon" ]; then
+                mv -f "$desktop_stage/previous-icon" "$desktop_icon" || rollback_failed=true
+            elif [ -f "$desktop_stage/icon-absent" ]; then
+                rm -f "$desktop_icon" || rollback_failed=true
             fi
         fi
         if [ "$desktop_touched" = true ]; then
@@ -99,12 +134,19 @@ if [ "$platform" = Darwin ]; then
     mkdir -p "$HOME/Applications"
     app_stage=$(mktemp -d "$HOME/Applications/.oml-install.XXXXXXXX")
     new_app=$app_stage/new.app
-    mkdir -p "$new_app/Contents/MacOS" "$new_app/Contents/Resources"
-    install -m 644 "$(dirname "$0")/Info.plist" "$new_app/Contents/Info.plist"
-    printf '%s\n' 'one-more-launcher-local-v1' > "$new_app/Contents/Resources/oml-local-install"
+    new_manager=$app_stage/new-manager.app
     for name in "$launcher" "$manager"; do
-        install -m 755 "$release/$name" "$new_app/Contents/MacOS/$name"
-        ln -s "$macos/$name" "$stage/$name"
+        if [ "$name" = "$launcher" ]; then
+            bundle=$new_app; plist=Launcher-Info.plist; destination=$macos
+        else
+            bundle=$new_manager; plist=Manager-Info.plist; destination=$manager_macos
+        fi
+        mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+        install -m 644 "$(dirname "$0")/$plist" "$bundle/Contents/Info.plist"
+        install -m 644 "$branding/app-icon.icns" "$bundle/Contents/Resources/app-icon.icns"
+        printf '%s\n' 'one-more-launcher-local-v1' > "$bundle/Contents/Resources/oml-local-install"
+        install -m 755 "$release/$name" "$bundle/Contents/MacOS/$name"
+        ln -s "$destination/$name" "$stage/$name"
     done
 else
     mkdir -p "$data/applications"
@@ -115,10 +157,10 @@ else
     cat > "$desktop_stage/new" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=One More Launcher
+Name=One More Launcher Manager
 Comment=Search applications and manage launcher preferences
 Exec="$bin/$manager"
-Icon=system-search
+Icon=$desktop_icon
 Terminal=false
 Categories=Utility;
 Actions=Search;
@@ -129,6 +171,7 @@ Name=Open Launcher Search
 Exec="$bin/$launcher" open
 DESKTOP
     chmod 644 "$desktop_stage/new"
+    install -m 644 "$branding/app-icon.png" "$desktop_stage/new-icon"
     if command -v desktop-file-validate >/dev/null 2>&1; then
         mv "$desktop_stage/new" "$desktop_stage/new.desktop"
         desktop-file-validate "$desktop_stage/new.desktop"
@@ -153,14 +196,28 @@ if [ "$platform" = Darwin ]; then
         : > "$app_stage/absent"
     fi
     mv "$new_app" "$app"
+    manager_touched=true
+    if [ -d "$manager_app" ]; then
+        mv "$manager_app" "$app_stage/previous-manager.app"
+    else
+        : > "$app_stage/manager-absent"
+    fi
+    mv "$new_manager" "$manager_app"
 else
     if [ -f "$desktop" ]; then
         cp -p "$desktop" "$desktop_stage/previous"
     else
         : > "$desktop_stage/absent"
     fi
+    if [ -f "$desktop_icon" ]; then
+        cp -p "$desktop_icon" "$desktop_stage/previous-icon"
+    else
+        : > "$desktop_stage/icon-absent"
+    fi
     desktop_touched=true
     mv -f "$desktop_stage/new" "$desktop"
+    icon_touched=true
+    mv -f "$desktop_stage/new-icon" "$desktop_icon"
 fi
 cli_touched=true
 for name in "$launcher" "$manager"; do
@@ -168,8 +225,8 @@ for name in "$launcher" "$manager"; do
 done
 committed=true
 if [ "$platform" = Darwin ]; then
-    printf 'Installed %s\nOpen it from Finder (Go > Home > Applications).\n' "$app"
+    printf 'Installed %s\nInstalled %s\nOpen Manager from Finder (Go > Home > Applications).\n' "$app" "$manager_app"
 else
-    printf 'Installed %s\nOpen One More Launcher from the application menu.\n' "$desktop"
+    printf 'Installed %s\nOpen One More Launcher Manager from the application menu.\n' "$desktop"
 fi
 printf 'Existing login entries, preferences and CLI paths have been preserved.\n'

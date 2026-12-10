@@ -51,15 +51,18 @@ pub fn manager(app: &App, _: window::Id) -> Element<'_, Message> {
         Connection::Unavailable(_) => p.warning,
         _ => p.muted,
     };
-    let footer = row![
+    let mut footer = row![
         text("●").size(10).color(status_color),
         text(app.snapshot.connection.label()).size(m::CAPTION).color(p.muted),
         text("").width(Length::Fill),
-        button(text(if app.marketplace_loading { "Checking catalogue…" } else if app.marketplace_cancel.is_some() { "Building extension…" } else if app.saving { "Saving…" } else if app.refreshing { "Refreshing…" } else { "Reconnect" }).size(m::CAPTION))
-            .padding([5, 9]).style(move |_, status| p.result(false, status))
-            .on_press_maybe((!app.refreshing && !app.saving).then_some(Message::Refresh)),
-        text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(m::CAPTION).color(p.muted),
     ].spacing(m::SMALL).align_y(Alignment::Center).padding([6, 20]);
+    let activity = if app.marketplace_loading { Some("Checking catalogue…") } else if app.marketplace_cancel.is_some() { Some("Building extension…") } else if app.saving { Some("Saving…") } else if app.refreshing { Some("Refreshing…") } else { None };
+    if let Some(activity) = activity {
+        footer = footer.push(text(activity).size(m::CAPTION).color(p.muted));
+    } else if !matches!(&app.snapshot.connection, Connection::Connected) {
+        footer = footer.push(controls::control("Reconnect", Message::Refresh, true, Variant::Ghost, controls::COMPACT, p));
+    }
+    let footer = footer.push(text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(m::CAPTION).color(p.muted));
     let body: Element<'_, Message> = if area == Area::Extensions { content.into() } else { row![sidebar, content].height(Length::Fill).into() };
     let layout = column![header, divider(p), body, divider(p), footer].height(Length::Fill).width(Length::Fill);
     let base: Element<'_, Message> = container(layout).height(Length::Fill).width(Length::Fill).style(move |_| p.panel()).into();
@@ -128,18 +131,30 @@ fn marketplace_dialog(app: &App, p: Palette) -> Option<Element<'_, Message>> {
     }
     let id = app.marketplace_review.as_ref()?;
     let manifest = &app.marketplace.as_ref()?.offers.iter().find(|offer| &offer.manifest.id == id)?.manifest;
-    let update = app.snapshot.plugins.as_ref().ok()?.iter().any(|entry| &entry.id == id);
-    let title = if update { format!("Update {} to {}?", manifest.name, manifest.version) } else { format!("Install {}?", manifest.name) };
-    let warning = if update { "Your current plugin stays available until the build succeeds. New permissions require approval. Source builds run with your user permissions." } else { "Build locally from the official repository. Native code and build scripts run with your user permissions." };
-    let mut actions = row![controls::control("Cancel", Message::MarketplaceCancelReview, idle, Variant::Outline, controls::STANDARD, p), text("").width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+    let installed = app.snapshot.plugins.as_ref().ok()?.iter().find(|entry| &entry.id == id);
+    let update = installed.is_some();
+    let title = if update { format!("Update {}?", manifest.name) } else { format!("Install {}?", manifest.name) };
+    let version = installed.and_then(|entry| entry.manifest.as_ref().ok()).map_or_else(|| format!("Version {}", manifest.version), |old| format!("Version {} → {}", old.version, manifest.version));
+    let warning = if update { "Your current extension stays available until the new build succeeds." } else { "Build and install this extension from the official source repository." };
+    let mut actions = row![text("").width(Length::Fill), controls::control("Cancel", Message::MarketplaceCancelReview, idle, Variant::Outline, controls::STANDARD, p)].spacing(8).align_y(Alignment::Center);
     if update {
-        actions = actions.push(controls::control("Build & update", Message::MarketplaceInstall(id.clone(), false), idle, Variant::Primary, controls::STANDARD, p));
+        actions = actions.push(controls::control("Update", Message::MarketplaceInstall(id.clone(), false), idle, Variant::Primary, controls::STANDARD, p));
     } else {
         actions = actions.push(controls::control("Install disabled", Message::MarketplaceInstall(id.clone(), false), idle, Variant::Outline, controls::STANDARD, p))
             .push(controls::control("Build & enable", Message::MarketplaceInstall(id.clone(), true), idle && manifest.lifecycle != oml_plugin_sdk::manifest::Lifecycle::Background, Variant::Primary, controls::STANDARD, p));
     }
-    Some(confirmation_overlay(column![text(title).size(20).color(p.foreground), description(warning, p),
-        text(components::permissions(&manifest.capabilities)).size(m::CAPTION).color(p.muted), actions].spacing(12), p))
+    let mut details = column![text(title).size(20).color(p.foreground), text(version).size(m::CAPTION).color(p.muted), description(warning, p), divider(p), text("Requested permissions").size(m::BODY).color(p.foreground)].spacing(10);
+    if manifest.capabilities.is_empty() {
+        details = details.push(description("No host permissions requested.", p));
+    } else {
+        for capability in &manifest.capabilities {
+            let existing = installed.and_then(|entry| entry.granted.as_ref()).is_some_and(|granted| granted.contains(capability));
+            details = details.push(row![text(components::permissions(std::slice::from_ref(capability))).size(m::BODY).color(p.foreground).width(Length::Fill), text(if existing { "Existing" } else { "Approval required" }).size(m::CAPTION).color(p.muted)].align_y(Alignment::Center));
+        }
+    }
+    if update { details = details.push(description("Additional permissions require approval before enabling the new version.", p)); }
+    details = details.push(description("Source builds run with your user permissions.", p)).push(divider(p)).push(actions);
+    Some(confirmation_overlay(details, p))
 }
 
 fn detail_building(app: &App) -> bool {

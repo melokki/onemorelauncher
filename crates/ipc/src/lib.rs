@@ -1,5 +1,6 @@
 //! Shared local IPC, with no GUI or desktop dependencies.
 pub mod ipc;
+pub mod desktop;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

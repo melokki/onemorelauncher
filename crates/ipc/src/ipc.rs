@@ -423,6 +423,34 @@ mod tests {
     }
 
     #[test]
+    fn manager_quit_leaves_launcher_running() {
+        let temp = Temp::new();
+        let launcher = Endpoint::new(temp.0.clone()).unwrap();
+        let manager = Endpoint { manager: true, ..Endpoint::new(temp.0.clone()).unwrap() };
+        let Instance::Primary(launcher_primary) = launcher.acquire(true).unwrap() else { panic!("expected launcher") };
+        let Instance::Primary(manager_primary) = manager.acquire(true).unwrap() else { panic!("expected manager") };
+        let listener = manager_primary.listener().unwrap();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle(stream, &mut |command| { assert_eq!(command, Command::Quit); Reply::Accepted }).unwrap();
+            drop(manager_primary);
+        });
+        manager.quit_if_running().unwrap();
+        manager.wait_stopped(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        assert!(matches!(launcher.acquire(false).unwrap(), Instance::Existing));
+        assert!(matches!(manager.acquire(false).unwrap(), Instance::Absent));
+        let listener = launcher_primary.listener().unwrap();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle(stream, &mut |command| { assert_eq!(command, Command::Status); Reply::Accepted }).unwrap();
+            drop(launcher_primary);
+        });
+        launcher.send(Command::Status).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn reload_reply_reflects_application_outcome() {
         for (reply, wire) in [(Reply::Accepted, ACCEPTED), (Reply::Rejected, REJECTED), (Reply::Unknown, UNKNOWN)] {
             let (mut client, server) = UnixStream::pair().unwrap();

@@ -39,7 +39,7 @@ fn output(command: &mut Command) -> Result<String, String> {
 }
 
 fn run_benchmark() -> Result<String, String> {
-    let launcher = std::env::current_exe().map_err(|error| error.to_string())?.with_file_name("one-more-launcher");
+    let launcher = oml_ipc::desktop::current_companion(oml_ipc::desktop::LAUNCHER).map_err(|error| error.to_string())?;
     let result = output(Command::new(launcher).arg("--dev-benchmark"))?;
     Ok(format!("{}\nOptimized developer builds recommended.", result.trim()))
 }
@@ -50,8 +50,8 @@ fn size(path: &Path) -> String {
 
 fn resources() -> Result<String, String> {
     let manager = std::env::current_exe().map_err(|error| error.to_string())?;
-    let launcher = manager.with_file_name("one-more-launcher");
-    let mut report = format!("Sibling launcher executable: {}\nManager executable: {}\n\n", size(&launcher), size(&manager));
+    let launcher = oml_ipc::desktop::current_companion(oml_ipc::desktop::LAUNCHER).map_err(|error| error.to_string())?;
+    let mut report = format!("Launcher executable: {}\nManager executable: {}\n\n", size(&launcher), size(&manager));
     match oml_ipc::ipc::Endpoint::for_user().and_then(|endpoint| endpoint.developer_snapshot()) {
         Ok(snapshot) => {
             report.push_str(&format!("Launcher (PID {})\n{}\n\n", snapshot.pid, sample(snapshot.pid)));

@@ -3,10 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>One More Launcher</string>
-    <key>CFBundleName</key><string>One More Launcher</string>
+    <key>CFBundleDisplayName</key><string>One More Launcher Manager</string>
+    <key>CFBundleName</key><string>One More Launcher Manager</string>
     <key>CFBundleIdentifier</key><string>local.one-more-launcher.manager</string>
     <key>CFBundleExecutable</key><string>one-more-launcher-manager</string>
+    <key>CFBundleIconFile</key><string>app-icon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>

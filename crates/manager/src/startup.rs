@@ -89,7 +89,7 @@ fn entry_content(launcher: &Path, mac: bool) -> io::Result<String> {
     }
 }
 
-/// Start the sibling launcher without tying its lifetime to the Manager window.
+/// Start the companion launcher without tying its lifetime to the Manager window.
 /// Called only on an explicit user action, on a short-lived Manager worker.
 pub fn start_now() -> Result<String, String> {
     let endpoint = Endpoint::for_user().map_err(|e| e.to_string())?;
@@ -97,7 +97,7 @@ pub fn start_now() -> Result<String, String> {
         endpoint.send(IpcCommand::Status).map_err(|e| e.to_string())?;
         return Ok("Launcher already running.".into());
     }
-    let path = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("one-more-launcher");
+    let path = oml_ipc::desktop::current_companion(oml_ipc::desktop::LAUNCHER).map_err(|e| e.to_string())?;
     if !executable(&path) { return Err("Companion launcher not installed. Run just build or just install-local.".into()); }
     let mut child = Command::new(path).arg("start").process_group(0)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())

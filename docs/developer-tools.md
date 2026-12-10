@@ -25,12 +25,12 @@ The developer feature is not enabled by default, even in Cargo's debug profile.
 ## Measurements
 
 - **Sample resources** retrieves live timing counters through the private Unix
-  socket, samples both processes via `ps`, and reports sibling executable sizes.
+  socket, samples both processes via `ps`, and reports companion executable sizes.
   macOS additionally runs `vmmap -summary`; Linux reports peak RSS from `/proc`.
   OS permissions and tool availability can prevent individual measurements.
 - First and latest window opening are task-completion times, not first paint.
   Discovery, filter and icon measurements are latest observations, not percentiles.
-- **Run benchmark** invokes the sibling developer launcher with `--dev-benchmark`
+- **Run benchmark** invokes the companion developer launcher with `--dev-benchmark`
   before it acquires a daemon lock or starts a GUI. The existing synthetic
   benchmark uses 256 apps, 128 usage records and 900 timed queries. It reports min,
   median, p95 and max; no personal history or real app catalogue is used.

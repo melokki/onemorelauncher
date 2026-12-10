@@ -34,23 +34,21 @@ pub fn install_handlers(dispatch: impl Fn(Action) + Send + Sync + 'static) {
     TrayIconEvent::set_event_handler(Some(|_: TrayIconEvent| {}));
 }
 
-/// A tiny procedurally drawn double-chevron logo. No font, SVG or image asset.
-fn pixels() -> Vec<u8> {
-    const SIZE: usize = 32;
-    let mut rgba = vec![0; SIZE * SIZE * 4];
-    for y in 7..25 {
-        for x in 3..29 {
-            let offset = 8_i32 - (y as i32 - 15).abs();
-            if [6_i32, 17].into_iter().any(|base| (x as i32 - base - offset).abs() <= 1) {
-                let i = (y * SIZE + x) * 4;
-                #[cfg(target_os = "macos")]
-                rgba[i..i+4].copy_from_slice(&[0, 0, 0, 255]);
-                #[cfg(target_os = "linux")]
-                rgba[i..i+4].copy_from_slice(&[255, 154, 102, 255]);
-            }
-        }
+/// SVG-authored monochrome artwork. macOS treats it as a template;
+/// Linux uses the same alpha mask with the branding accent.
+fn pixels() -> Result<Vec<u8>, image::ImageError> {
+    let mut rgba = image::load_from_memory_with_format(
+        include_bytes!("../../../assets/branding/generated/tray-icon.png"),
+        image::ImageFormat::Png,
+    )?.into_rgba8().into_raw();
+    #[cfg(target_os = "macos")]
+    let color = [0, 0, 0];
+    #[cfg(target_os = "linux")]
+    let color = [255, 154, 102];
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel[..3].copy_from_slice(&color);
     }
-    rgba
+    Ok(rgba)
 }
 
 /// Call only after Iced's event loop has started. Dropping removes the icon.
@@ -64,7 +62,7 @@ pub fn create() -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let reload = MenuItem::with_id("oml.reload", "Reload Configuration", true, None);
     let quit = MenuItem::with_id("oml.quit", "Quit One More Launcher", true, None);
     menu.append_items(&[&header, &PredefinedMenuItem::separator(), &open, &settings, &marketplace, &PredefinedMenuItem::separator(), &reload, &quit])?;
-    let icon = Icon::from_rgba(pixels(), 32, 32)?;
+    let icon = Icon::from_rgba(pixels()?, 32, 32)?;
     let builder = TrayIconBuilder::new().with_tooltip("One More Launcher").with_menu(Box::new(menu));
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icon).with_autosave_name("one-more-launcher");
@@ -101,9 +99,12 @@ mod tests {
 
     #[test]
     fn icon_has_transparent_and_visible_pixels() {
-        let rgba = pixels();
+        let rgba = pixels().unwrap();
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert!(rgba.chunks_exact(4).any(|p| p[3] == 255));
         assert!(rgba.chunks_exact(4).any(|p| p[3] == 0));
+        let visible: Vec<_> = rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 0).map(|(i, _)| (i % 32, i / 32)).collect();
+        assert_eq!(visible.iter().map(|(x, _)| *x).min().unwrap() + visible.iter().map(|(x, _)| *x).max().unwrap(), 31);
+        assert_eq!(visible.iter().map(|(_, y)| *y).min().unwrap() + visible.iter().map(|(_, y)| *y).max().unwrap(), 31);
     }
 }

@@ -47,6 +47,10 @@ desktop=$XDG_DATA_HOME/applications/local.one-more-launcher.desktop
 [ -x "$bin/$launcher" ] && [ -x "$bin/$manager" ]
 grep -Fx "Exec=\"$bin/$manager\"" "$desktop"
 grep -Fx "Exec=\"$bin/$launcher\" open" "$desktop"
+grep -Fx 'Name=One More Launcher Manager' "$desktop"
+icon=$XDG_DATA_HOME/applications/local.one-more-launcher.png
+[ -s "$icon" ]
+grep -Fx "Icon=$icon" "$desktop"
 mkdir -p "$HOME/.config/autostart"
 printf 'unchanged login entry\n' > "$HOME/.config/autostart/one-more-launcher.desktop"
 make_binaries 2
@@ -70,16 +74,39 @@ grep -q 'version 2' "$bin/$launcher"
 export TEST_PLATFORM=Darwin
 app=$HOME/Applications/One\ More\ Launcher.app
 macos=$app/Contents/MacOS
+manager_app=$HOME/Applications/One\ More\ Launcher\ Manager.app
+manager_macos=$manager_app/Contents/MacOS
 mkdir -p "$HOME/Library/LaunchAgents"
 printf 'unchanged mac login\n' > "$HOME/Library/LaunchAgents/local.one-more-launcher.plist"
 install_test
 [ -L "$bin/$launcher" ] && [ -L "$bin/$manager" ]
-[ "$(readlink "$bin/$manager")" = "$macos/$manager" ]
-[ -f "$app/Contents/Info.plist" ]
+[ "$(readlink "$bin/$manager")" = "$manager_macos/$manager" ]
+[ -f "$app/Contents/Info.plist" ] && [ -f "$manager_app/Contents/Info.plist" ]
+grep -F '<key>LSUIElement</key><true/>' "$app/Contents/Info.plist"
+if grep -q LSUIElement "$manager_app/Contents/Info.plist"; then exit 1; fi
+grep -F '<key>CFBundleIdentifier</key><string>local.one-more-launcher</string>' "$app/Contents/Info.plist"
+grep -F '<key>CFBundleIdentifier</key><string>local.one-more-launcher.manager</string>' "$manager_app/Contents/Info.plist"
+[ -s "$app/Contents/Resources/app-icon.icns" ] && [ -s "$manager_app/Contents/Resources/app-icon.icns" ]
+[ ! -e "$macos/$manager" ] && [ ! -e "$manager_macos/$launcher" ]
 cmp "$bin/$launcher" "$release/$launcher"
 grep -q 'unchanged mac login' "$HOME/Library/LaunchAgents/local.one-more-launcher.plist"
+# Simulate the legacy combined app, then migrate it without changing CLI paths.
+mv "$manager_macos/$manager" "$macos/$manager"
+cp "$manager_app/Contents/Info.plist" "$app/Contents/Info.plist"
+rm -rf "$manager_app"
+rm "$bin/$manager"
+ln -s "$macos/$manager" "$bin/$manager"
 make_binaries 4
+# A failed migration must restore the shared bundle and old CLI link.
+export FAIL_PUBLICATION=yes
+expect_failure
+unset FAIL_PUBLICATION
+[ ! -e "$manager_app" ]
+[ "$(readlink "$bin/$manager")" = "$macos/$manager" ]
+grep -q 'version 3' "$bin/$manager"
 install_test
+[ "$(readlink "$bin/$manager")" = "$manager_macos/$manager" ]
+[ ! -e "$macos/$manager" ]
 grep -q 'version 4' "$bin/$launcher"
 grep -q 'version 4' "$bin/$manager"
 make_binaries 5
@@ -89,6 +116,12 @@ unset FAIL_PUBLICATION
 [ -L "$bin/$launcher" ] && [ -L "$bin/$manager" ]
 grep -q 'version 4' "$macos/$launcher"
 grep -q 'version 4' "$bin/$manager"
+# Reject a foreign Manager bundle without touching either app.
+mv "$manager_app" "$manager_app.saved"
+mkdir "$manager_app"
+expect_failure
+rmdir "$manager_app"
+mv "$manager_app.saved" "$manager_app"
 # Reject unknown existing bundle without touching installed binaries.
 rm "$app/Contents/Resources/oml-local-install"
 expect_failure
