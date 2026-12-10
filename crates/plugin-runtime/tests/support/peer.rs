@@ -2,6 +2,7 @@
 use oml_plugin_sdk::{
     PROTOCOL_VERSION,
     framing::{read_frame, write_frame},
+    presentation::{Group, ListPresentation},
     protocol::{Action, Outcome, Request, RequestMessage, Response, ResponseMessage, SearchResult},
 };
 use std::{io::{self, Write}, time::Duration};
@@ -33,10 +34,21 @@ fn main() -> io::Result<()> {
                     continue;
                 }
                 if id.ends_with("malformed") { output.write_all(b"not-json\n")?; output.flush()?; continue; }
-                ResponseMessage::Results { items: vec![SearchResult {
+                let items = vec![SearchResult {
                     id: "answer".into(), title: if query.text.is_empty() && query.mode.as_deref() == Some("schedule") { "Fixture schedule".into() } else { query.text }, subtitle: query.settings.get("precision").map(|value| format!("{value:?}")), preview: None,
                     actions: vec![Action { id: "copy".into(), label: "Copy".into() }, Action { id: "done".into(), label: "Finish without copying".into() }],
-                }] }
+                }];
+                match query.mode.as_deref() {
+                    Some("rich" | "invalid-rich") => ResponseMessage::PresentedResults {
+                        items,
+                        presentation: ListPresentation {
+                            groups: vec![Group { id: "section".into(), title: "Fixture section".into(), subtitle: None,
+                                result_ids: vec![if query.mode.as_deref() == Some("rich") { "answer" } else { "unknown" }.into()] }],
+                            ..Default::default()
+                        },
+                    },
+                    _ => ResponseMessage::Results { items },
+                }
             }
             RequestMessage::Invoke(invocation) => ResponseMessage::Invoked { outcome: if invocation.action_id == "done" { Outcome::Done } else { Outcome::CopyText("fixture answer".into()) } },
             RequestMessage::Shutdown => {

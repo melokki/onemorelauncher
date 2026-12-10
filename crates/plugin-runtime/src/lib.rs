@@ -6,6 +6,7 @@ use oml_plugin_sdk::{
     PROTOCOL_VERSION,
     framing::{read_frame, write_frame},
     manifest::{Capability, Lifecycle, Manifest, valid_id},
+    presentation::ListPresentation,
     protocol::{Invocation, Outcome, Query, Request, RequestMessage, Response, ResponseMessage, SearchResult, validate_results},
 };
 use std::{
@@ -43,6 +44,7 @@ impl Cancellation {
 pub struct ResultBatch {
     pub query_id: u64,
     pub items: Vec<SearchResult>,
+    pub presentation: Option<ListPresentation>,
 }
 
 /// One interaction connection. The owner must drop it on dismissal or when
@@ -112,10 +114,18 @@ impl Session {
         query.settings = oml_plugin_sdk::settings::resolve(&self.manifest.settings, &query.settings).map_err(invalid)?;
         let limit = query.limit;
         let (id, message) = self.exchange(RequestMessage::Query(query), cancel)?;
-        let ResponseMessage::Results { items } = message else { return self.fail(invalid("expected query results")); };
+        let (items, presentation) = match message {
+            ResponseMessage::Results { items } => (items, None),
+            ResponseMessage::PresentedResults { items, presentation } => (items, Some(presentation)),
+            _ => return self.fail(invalid("expected query results")),
+        };
         if let Err(error) = validate_results(&items, limit) { return self.fail(invalid(error)); }
+        if let Some(presentation) = &presentation
+            && let Err(error) = presentation.validate(&items) {
+            return self.fail(invalid(error));
+        }
         self.current = Some((id, items.clone()));
-        Ok(ResultBatch { query_id: id, items })
+        Ok(ResultBatch { query_id: id, items, presentation })
     }
 
     /// Only the latest successful query may be invoked. Effects are returned,

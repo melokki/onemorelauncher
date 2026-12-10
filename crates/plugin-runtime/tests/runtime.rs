@@ -160,3 +160,26 @@ fn startup_timings_separate_process_creation_and_handshake() {
     assert!(spawn + handshake <= before.elapsed());
     session.shutdown().unwrap();
 }
+
+#[test]
+fn rich_results_preserve_existing_action_authorization_and_legacy_results() {
+    let fixture = Fixture::new("normal", "OnDemand", "ClipboardWrite");
+    let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);
+    let cancel = Cancellation::default();
+    let legacy = session.query(query("legacy"), &cancel).unwrap();
+    assert!(legacy.presentation.is_none());
+    let rich = session.query(Query { mode: Some("rich".into()), ..query("presented") }, &cancel).unwrap();
+    assert_eq!(rich.presentation.unwrap().groups[0].result_ids, ["answer"]);
+    assert!(session.invoke(invocation(legacy.query_id), &cancel).is_err());
+    assert_eq!(session.invoke(invocation(rich.query_id), &cancel).unwrap(), Outcome::CopyText("fixture answer".into()));
+}
+
+#[test]
+fn invalid_presentation_closes_connection() {
+    let fixture = Fixture::new("normal", "OnDemand", "");
+    let mut session = fixture.start(vec![], NORMAL);
+    let cancel = Cancellation::default();
+    let result = session.query(Query { mode: Some("invalid-rich".into()), ..query("presented") }, &cancel);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(session.pid(), None);
+}

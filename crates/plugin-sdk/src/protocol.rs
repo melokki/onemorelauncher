@@ -63,6 +63,8 @@ pub struct Response {
 pub enum ResponseMessage {
     Ready { protocol: u32, plugin_id: String },
     Results { items: Vec<SearchResult> },
+    /// Optional rich list metadata; legacy peers continue returning Results.
+    PresentedResults { items: Vec<SearchResult>, presentation: crate::presentation::ListPresentation },
     Invoked { outcome: Outcome },
     Ack,
     Error { code: ErrorCode, message: String },

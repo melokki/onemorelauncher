@@ -1,0 +1,184 @@
+//! Host-rendered, bounded presentation metadata for a query's existing results.
+//! No executable UI, styling code, URLs, or extra action authority.
+use crate::{manifest::valid_id, protocol::SearchResult};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+pub const MAX_GROUPS: usize = 64;
+pub const MAX_ACCESSORIES: usize = 4;
+pub const MAX_FILTERS: usize = 4;
+pub const MAX_FILTER_OPTIONS: usize = 64;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ListPresentation {
+    pub search_placeholder: Option<String>,
+    pub summary: Option<Summary>,
+    pub groups: Vec<Group>,
+    pub rows: Vec<RowPresentation>,
+    pub filters: Vec<Filter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Summary {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub secondary: Option<SummaryItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryItem {
+    pub label: String,
+    pub value: String,
+}
+
+/// Groups partition the flat result list in its original order. Headers are
+/// never selectable and never introduce additional action targets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub result_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    #[default]
+    Normal,
+    Muted,
+    Accent,
+}
+
+/// Semantic, host-owned glyphs, not arbitrary image paths or URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Icon {
+    Circle,
+    CheckCircle,
+    Clock,
+    Calendar,
+    People,
+    Repeat,
+    Video,
+    Link,
+    Info,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accessory {
+    pub icon: Option<Icon>,
+    pub text: Option<String>,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowPresentation {
+    pub result_id: String,
+    pub leading_icon: Option<Icon>,
+    pub leading_text: Option<String>,
+    #[serde(default)]
+    pub tone: Tone,
+    #[serde(default)]
+    pub accessories: Vec<Accessory>,
+}
+
+/// A description of a single-selection control. This batch does not send
+/// selection changes to the plugin or grant invocation-context access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Filter {
+    pub id: String,
+    pub label: String,
+    pub selected: String,
+    pub options: Vec<FilterOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterOption {
+    pub id: String,
+    pub label: String,
+}
+
+fn text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn optional_text(value: Option<&str>, max: usize) -> bool {
+    value.is_none_or(|value| text(value, max))
+}
+
+impl ListPresentation {
+    /// Call after validating the corresponding flat results and query limit.
+    /// Presentation metadata cannot create, reorder or duplicate action targets.
+    pub fn validate(&self, items: &[SearchResult]) -> Result<(), &'static str> {
+        if !optional_text(self.search_placeholder.as_deref(), 128) {
+            return Err("invalid presentation search placeholder");
+        }
+        if let Some(summary) = &self.summary
+            && (!text(&summary.title, 256) || !optional_text(summary.subtitle.as_deref(), 512)
+                || summary.secondary.as_ref().is_some_and(|item| !text(&item.label, 128) || !text(&item.value, 512)))
+        {
+            return Err("invalid presentation summary");
+        }
+        if self.groups.len() > MAX_GROUPS || self.rows.len() > items.len() || self.filters.len() > MAX_FILTERS {
+            return Err("presentation limit exceeded");
+        }
+        let mut group_ids = HashSet::new();
+        let mut ordered = items.iter();
+        for group in &self.groups {
+            if !valid_id(&group.id) || !group_ids.insert(&group.id) || !text(&group.title, 128)
+                || !optional_text(group.subtitle.as_deref(), 128) || group.result_ids.is_empty()
+                || group.result_ids.len() > items.len() {
+                return Err("invalid presentation group");
+            }
+            for id in &group.result_ids {
+                if ordered.next().is_none_or(|item| &item.id != id) {
+                    return Err("presentation groups must follow result order");
+                }
+            }
+        }
+        if !self.groups.is_empty() && ordered.next().is_some() {
+            return Err("presentation groups must cover every result");
+        }
+        let ids: HashSet<_> = items.iter().map(|item| item.id.as_str()).collect();
+        let mut row_ids = HashSet::new();
+        for row in &self.rows {
+            if !ids.contains(row.result_id.as_str()) || !row_ids.insert(&row.result_id)
+                || !optional_text(row.leading_text.as_deref(), 128) || row.accessories.len() > MAX_ACCESSORIES {
+                return Err("invalid presentation row");
+            }
+            for accessory in &row.accessories {
+                if (accessory.icon.is_none() && accessory.text.is_none()) || !optional_text(accessory.text.as_deref(), 128) {
+                    return Err("invalid presentation accessory");
+                }
+            }
+        }
+        let mut filter_ids = HashSet::new();
+        for filter in &self.filters {
+            if !valid_id(&filter.id) || !filter_ids.insert(&filter.id) || !text(&filter.label, 128)
+                || filter.options.is_empty() || filter.options.len() > MAX_FILTER_OPTIONS {
+                return Err("invalid presentation filter");
+            }
+            let mut options = HashSet::new();
+            for option in &filter.options {
+                if !valid_id(&option.id) || !options.insert(&option.id) || !text(&option.label, 128) {
+                    return Err("invalid presentation filter option");
+                }
+            }
+            if !options.contains(&filter.selected) {
+                return Err("unknown selected filter option");
+            }
+        }
+        Ok(())
+    }
+}

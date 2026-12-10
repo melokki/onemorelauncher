@@ -4,6 +4,7 @@
 
 pub mod framing;
 pub mod manifest;
+pub mod presentation;
 pub mod protocol;
 pub mod settings;
 

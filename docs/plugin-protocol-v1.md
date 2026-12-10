@@ -79,3 +79,42 @@ The plugin wire protocol remains version 1: the host resolves a command against
 the current approved manifest and sends the existing `Query` with the declared
 mode and an empty text value unless the caller supplied text. The command ID is
 not a new wire field in `Query`. No new permissions or host effects are granted.
+
+### Declarative list presentation (Agenda milestone, batch 4)
+
+Peers may return `presented_results` instead of `results` to attach optional
+presentation metadata to the same flat result list. The runtime validates both
+before accepting a query or granting an invocation lease. Existing `results`
+messages and the Hello/Ready exchange are unchanged; there is no new capability
+or permission. Older hosts do not understand the new response variant and reject
+it, so install the updated host before using rich-result plugins. There is no
+feature negotiation in this internal milestone.
+
+```json
+{"id":2,"message":{"type":"presented_results","data":{"items":[{"id":"first","title":"Example item","subtitle":null,"preview":null,"actions":[{"id":"open","label":"Open"}]}],"presentation":{"search_placeholder":"Filter items…","summary":{"title":"Your schedule","subtitle":"1 event","secondary":{"label":"Next up","value":"Example item"}},"groups":[{"id":"today","title":"Today","subtitle":"10 Dec","result_ids":["first"]}],"rows":[{"result_id":"first","leading_icon":"clock","leading_text":"09:00","tone":"normal","accessories":[{"icon":"video","text":"Meeting","tone":"accent"}]}],"filters":[{"id":"source","label":"Calendar","selected":"all","options":[{"id":"all","label":"All calendars"}]}]}}}}
+```
+
+The `oml_plugin_sdk::presentation` module defines the types and validation.
+All metadata is optional at the list level. Groups, when present, must partition
+all results in the exact flat-list order; empty groups, duplicate group IDs and
+unknown results are rejected. Rows reference distinct existing result IDs.
+Groups and metadata cannot become action targets: action ownership is still
+bound to the query ID, result ID and action ID. Semantic icons and tones are a
+closed enumeration; the host controls their actual rendering and accessibility.
+
+Limits: at most 64 groups, one row presentation per result, four accessories
+per row, four filters, and 64 options per filter. Filter IDs and option IDs must
+be valid and unique within their respective scopes, with an existing selected
+option. Presentation text is nonempty when present, bounded by UTF-8 byte length
+(128–512 depending on field), and excludes control characters. The existing
+query result limit (1–64, currently six in the launcher) and 256 KiB frame limit
+still apply. No HTML, URLs as action targets, arbitrary images, colours or widget
+code are introduced by the presentation model.
+
+Batch 4 validates and exposes rich metadata on `ResultBatch.presentation`.
+The current launcher still renders the existing flat results. Batch 5 will
+implement native layout and navigation, including a larger bounded list viewport.
+Filters are descriptors only in this batch: there is no filter input event or
+selection transport yet. Detail views, provider-specific artwork and session
+reuse are separate future work. Plugins must not rely on presentation metadata
+for critical warnings or mandatory actions until the host renders it.

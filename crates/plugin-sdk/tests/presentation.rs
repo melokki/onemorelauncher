@@ -1,0 +1,123 @@
+use oml_plugin_sdk::{
+    framing::{read_frame, write_frame},
+    presentation::{Accessory, Filter, FilterOption, Group, Icon, ListPresentation, RowPresentation, Summary, SummaryItem, Tone, MAX_ACCESSORIES, MAX_FILTER_OPTIONS},
+    protocol::{Action, Response, ResponseMessage, SearchResult, validate_results},
+};
+use std::io::Cursor;
+
+fn results() -> Vec<SearchResult> {
+    ["first", "second", "third"].into_iter().map(|id| SearchResult {
+        id: id.into(), title: format!("Result {id}"), subtitle: None, preview: None,
+        actions: vec![Action { id: "open".into(), label: "Open".into() }],
+    }).collect()
+}
+
+fn presentation() -> ListPresentation {
+    ListPresentation {
+        search_placeholder: Some("Filter items…".into()),
+        summary: Some(Summary { title: "Your schedule".into(), subtitle: Some("3 items".into()), secondary: Some(SummaryItem { label: "Next up".into(), value: "Second item".into() }) }),
+        groups: vec![
+            Group { id: "today".into(), title: "Today".into(), subtitle: Some("10 Dec".into()), result_ids: vec!["first".into(), "second".into()] },
+            Group { id: "tomorrow".into(), title: "Tomorrow".into(), subtitle: None, result_ids: vec!["third".into()] },
+        ],
+        rows: vec![RowPresentation { result_id: "first".into(), leading_icon: Some(Icon::CheckCircle), leading_text: Some("09:00".into()), tone: Tone::Muted,
+            accessories: vec![Accessory { icon: Some(Icon::People), text: Some("5".into()), tone: Tone::Normal }] }],
+        filters: vec![Filter { id: "source".into(), label: "Source".into(), selected: "all".into(), options: vec![FilterOption { id: "all".into(), label: "All sources".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
+    }
+}
+
+#[test]
+fn rich_result_wire_round_trip_preserves_actions_and_order() {
+    let items = results();
+    let presentation = presentation();
+    assert!(validate_results(&items, 6).is_ok());
+    assert!(presentation.validate(&items).is_ok());
+    let response = Response { id: 2, message: ResponseMessage::PresentedResults { items, presentation } };
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &response).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("\"type\":\"presented_results\""));
+    assert_eq!(read_frame::<Response>(&mut Cursor::new(bytes)).unwrap(), Some(response));
+}
+
+#[test]
+fn legacy_results_keep_exact_wire_shape() {
+    let response = Response { id: 2, message: ResponseMessage::Results { items: Vec::new() } };
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &response).unwrap();
+    assert_eq!(bytes, b"{\"id\":2,\"message\":{\"type\":\"results\",\"data\":{\"items\":[]}}}\n");
+    assert_eq!(read_frame::<Response>(&mut Cursor::new(bytes)).unwrap(), Some(response));
+    assert!(ListPresentation::default().validate(&[]).is_ok());
+    assert!(ListPresentation::default().validate(&results()).is_ok());
+}
+
+#[test]
+fn groups_cannot_omit_duplicate_reorder_or_invent_results() {
+    let items = results();
+    let base = presentation();
+    let mut p = base.clone();
+    p.groups[0].result_ids.swap(0, 1);
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    p.groups[1].result_ids[0] = "first".into();
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    p.groups.pop();
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    p.groups[1].result_ids[0] = "unknown".into();
+    assert!(p.validate(&items).is_err());
+    let mut p = base;
+    p.groups[1].id = p.groups[0].id.clone();
+    assert!(p.validate(&items).is_err());
+}
+
+#[test]
+fn rows_and_accessories_are_bounded_and_reference_existing_results() {
+    let items = results();
+    let base = presentation();
+    let mut p = base.clone();
+    p.rows[0].result_id = "unknown".into();
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    p.rows.push(p.rows[0].clone());
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    p.rows[0].accessories = vec![Accessory { icon: Some(Icon::Video), text: None, tone: Tone::Accent }; MAX_ACCESSORIES + 1];
+    assert!(p.validate(&items).is_err());
+    let mut p = base;
+    p.rows[0].accessories[0] = Accessory { icon: None, text: None, tone: Tone::Normal };
+    assert!(p.validate(&items).is_err());
+}
+
+#[test]
+fn filters_require_unique_valid_options_and_a_known_selection() {
+    let items = results();
+    let base = presentation();
+    let mut p = base.clone();
+    p.filters[0].selected = "missing".into();
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    let option = p.filters[0].options[0].clone();
+    p.filters[0].options.push(option);
+    assert!(p.validate(&items).is_err());
+    let mut p = base.clone();
+    p.filters.push(p.filters[0].clone());
+    assert!(p.validate(&items).is_err());
+    let mut p = base;
+    p.filters[0].options = (0..=MAX_FILTER_OPTIONS).map(|i| FilterOption { id: format!("option-{i}"), label: "Option".into() }).collect();
+    assert!(p.validate(&items).is_err());
+}
+
+#[test]
+fn presentation_rejects_control_characters_oversized_text_and_unknown_fields() {
+    let items = results();
+    let base = presentation();
+    let mut p = base.clone();
+    p.search_placeholder = Some("x\nnext".into());
+    assert!(p.validate(&items).is_err());
+    let mut p = base;
+    p.summary.as_mut().unwrap().title = "x".repeat(257);
+    assert!(p.validate(&items).is_err());
+    assert!(serde_json::from_str::<ListPresentation>(r#"{"html":"<b>hi</b>"}"#).is_err());
+    assert!(serde_json::from_str::<Icon>(r#""arbitrary-icon""#).is_err());
+}
