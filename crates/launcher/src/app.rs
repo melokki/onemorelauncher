@@ -74,6 +74,7 @@ pub enum Message {
     Escape(window::Id),
     ChooseAction(u64, usize),
     ClosePalette(u64),
+    OverlayScrollCaptured,
     UrlOpened(u64, Result<(), String>),
     ActivateRow(PathBuf),
     ApplicationsLoaded(Result<(Catalogue, Duration, Instant), String>),
@@ -1166,6 +1167,9 @@ impl App {
                 }
                 Task::none()
             }
+            // The global wheel listener already handles menu navigation. This
+            // message only lets the overlay consume the widget event.
+            Message::OverlayScrollCaptured => Task::none(),
             Message::Scroll(id, delta) if self.is_visible(id) => {
                 // The native rich scrollable owns wheel/trackpad events. The
                 // global listener also receives captured events, so never route

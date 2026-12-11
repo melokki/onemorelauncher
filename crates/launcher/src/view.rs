@@ -327,7 +327,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
 /// blocks pointer and wheel events from reaching meeting rows; the reducer
 /// also rejects underlying row invocations and query edits while a menu is open.
 fn palette_overlay(state: &ActionPalette, p: Palette) -> Element<'_, Message> {
-    use iced::widget::{opaque::Opaque, stack, mouse_area};
+    use iced::widget::{mouse_area, opaque, stack};
     let filter = state.kind == PaletteKind::Filter;
     let mut header = column![text(if filter { format!("Choose {}", state.title.to_lowercase()) } else { "Actions".into() }).size(12).color(p.accent_bright)].spacing(4);
     if !filter {
@@ -358,16 +358,16 @@ fn palette_overlay(state: &ActionPalette, p: Palette) -> Element<'_, Message> {
     }
     let height = window_layout::menu_rows_height(range.len());
     let choices = container(result_viewport(rows, state.choices.len(), range, window_layout::MENU_ROW_HEIGHT, p)).height(u32::from(height));
-    let popup = Opaque::new(container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), choices]
-        .spacing(7)).width(if filter { 360 } else { 350 }).padding(10).style(move |_| p.surface_panel())).capture_scroll(true);
+    let popup = opaque(mouse_area(container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), choices]
+        .spacing(7)).width(if filter { 360 } else { 350 }).padding(10).style(move |_| p.surface_panel())).on_scroll(|_| Message::OverlayScrollCaptured));
     let positioned = container(popup).width(Length::Fill).height(Length::Fill)
         .align_x(iced::alignment::Horizontal::Right)
         .align_y(if filter { iced::alignment::Vertical::Top } else { iced::alignment::Vertical::Bottom })
         .padding(iced::Padding { top: 62.0, right: if filter { 56.0 } else { 16.0 }, bottom: 49.0, left: 16.0 });
-    let scrim = Opaque::new(mouse_area(container(text("")).width(Length::Fill).height(Length::Fill)
+    let scrim = opaque(mouse_area(container(text("")).width(Length::Fill).height(Length::Fill)
         .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.16))))
-        .on_press(Message::ClosePalette(state.token))).capture_scroll(true);
-    stack([Element::from(scrim), positioned.into()]).width(Length::Fill).height(Length::Fill).into()
+        .on_press(Message::ClosePalette(state.token)).on_scroll(|_| Message::OverlayScrollCaptured));
+    stack([scrim, positioned.into()]).width(Length::Fill).height(Length::Fill).into()
 }
 
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
