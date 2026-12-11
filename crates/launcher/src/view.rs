@@ -1,5 +1,5 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
-use crate::app::{Message, Notice, SEARCH_ID};
+use crate::app::{Message, Notice, RICH_SCROLL_ID, SEARCH_ID};
 use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
@@ -169,38 +169,6 @@ fn tone_color(tone: Tone, selected: bool, p: Palette) -> Color {
     }
 }
 
-/// A group header is repeated at the start of a page when its group spans
-/// multiple pages. All selectable rows still refer to the flat result list.
-fn visible_group_headers(list: &ListPresentation, range: std::ops::Range<usize>) -> Vec<(usize, &oml_plugin_sdk::presentation::Group)> {
-    let mut offset = 0;
-    let mut headers = Vec::new();
-    if range.is_empty() { return headers; }
-    for group in &list.groups {
-        let end = offset + group.result_ids.len();
-        if offset < range.end && end > range.start {
-            headers.push((offset.max(range.start), group));
-        }
-        offset = end;
-    }
-    headers
-}
-
-// Group headings consume viewport space too. Choose the largest range that
-// fits the fixed window, including a repeated heading on a continued group.
-fn rich_range(list: &ListPresentation, count: usize, selected: usize) -> std::ops::Range<usize> {
-    // One filter shares the compact search header. Multiple filters retain
-    // their own row; budget for the three-line summary conservatively.
-    let budget = if list.filters.len() <= 1 { 350 } else { 316 };
-    for capacity in (1..=window_layout::RICH_VISIBLE_ROWS).rev() {
-        let range = window_layout::viewport_range(count, selected, capacity);
-        let headers = visible_group_headers(list, range.clone()).len();
-        let height = range.len() * usize::from(window_layout::RICH_ROW_HEIGHT + window_layout::ROW_GAP)
-            + headers * usize::from(20 + window_layout::ROW_GAP);
-        if height <= budget { return range; }
-    }
-    window_layout::viewport_range(count, selected, 1)
-}
-
 fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPresentation, kind: StatusKind, generation: u64, p: Palette) -> Element<'a, Message> {
     let summary = list.summary.as_ref().expect("validated status summary");
     let error = kind == StatusKind::Error;
@@ -281,18 +249,16 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
             if state.filters_interactive() { controls = controls.push(hint("alt+down", "Filter", p)); }
             body = body.push(controls);
         }
-        let range = rich_range(list, reply.items.len(), state.selected);
-        count = if range.is_empty() { "0 results".into() } else { format!("{}–{} of {}", range.start + 1, range.end, reply.items.len()) };
-        let headers = visible_group_headers(list, range.clone());
-        if range.is_empty() { body = body.push(status("No matching results", "Try another query.", false, p)); }
+        count = if reply.items.is_empty() { "0 results".into() } else { format!("Selected {} of {}", state.selected + 1, reply.items.len()) };
+        let headers = window_layout::rich_group_headers(list).collect::<Vec<_>>();
+        if reply.items.is_empty() { body = body.push(status("No matching results", "Try another query.", false, p)); }
         let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
-        for index in range.clone() {
+        for (index, item) in reply.items.iter().enumerate() {
             if let Some((_, group)) = headers.iter().find(|(start, _)| *start == index) {
                 let mut heading = row![text(shorten(&group.title, 42)).size(12).color(p.foreground)].spacing(8).align_y(Alignment::Center);
                 if let Some(subtitle) = &group.subtitle { heading = heading.push(text(shorten(subtitle, 36)).size(11).color(p.muted)); }
-                rows = rows.push(container(heading).padding([0, 8]).height(20).align_y(iced::alignment::Vertical::Center));
+                rows = rows.push(container(heading).padding([0, 8]).height(u32::from(window_layout::RICH_GROUP_HEIGHT)).align_y(iced::alignment::Vertical::Center));
             }
-            let item = &reply.items[index];
             let selected = state.selected == index;
             let decoration = list.rows.iter().find(|row| row.result_id == item.id);
             let tone = decoration.map_or(Tone::Normal, |row| row.tone);
@@ -322,7 +288,15 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                 .style(move |_, status| p.result(selected, status))
                 .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
         }
-        body = body.push(result_viewport(rows, reply.items.len(), range, window_layout::RICH_ROW_HEIGHT, p));
+        if !reply.items.is_empty() {
+            let generation = state.generation();
+            body = body.push(iced::widget::scrollable(rows)
+                .id(Id::new(RICH_SCROLL_ID))
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    iced::widget::scrollable::Scrollbar::default().width(8.0).scroller_width(4.0).margin(2.0)))
+                .width(Length::Fill).height(Length::Fill)
+                .on_scroll(move |viewport| Message::RichScrolled(id, generation, viewport.absolute_offset().y, viewport.bounds().height)));
+        }
     } else if let Some(notice) = &state.notice {
         body = body.push(status(if notice.is_error() { "Extension error" } else { "Extension status" }, shorten(notice.text(), 240), notice.is_error(), p));
     }
@@ -469,36 +443,4 @@ fn indicator_style(color: Color) -> container::Style {
         radius: 2.0.into(),
         ..Border::default()
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oml_plugin_sdk::presentation::Group;
-
-    #[test]
-    fn group_headers_follow_visible_range_and_repeat_for_continuations() {
-        let list = ListPresentation { groups: vec![
-            Group { id: "first".into(), title: "First".into(), subtitle: None, result_ids: (0..4).map(|i| format!("row-{i}")).collect() },
-            Group { id: "second".into(), title: "Second".into(), subtitle: None, result_ids: (4..9).map(|i| format!("row-{i}")).collect() },
-        ], ..Default::default() };
-        let headers = visible_group_headers(&list, 2..7);
-        assert_eq!(headers.iter().map(|(index, group)| (*index, group.id.as_str())).collect::<Vec<_>>(), vec![(2, "first"), (4, "second")]);
-        assert_eq!(visible_group_headers(&list, 4..9)[0].0, 4);
-        assert!(visible_group_headers(&list, 9..9).is_empty());
-        assert!(visible_group_headers(&list, 3..3).is_empty());
-    }
-
-    #[test]
-    fn rich_range_accounts_for_group_headers() {
-        let groups = (0..15).map(|i| Group { id: format!("group-{i}"), title: format!("Group {i}"), subtitle: None, result_ids: vec![format!("row-{i}")] }).collect();
-        let list = ListPresentation { groups, ..Default::default() };
-        for selected in 0..15 {
-            let range = rich_range(&list, 15, selected);
-            assert!(range.contains(&selected));
-            assert_eq!(range.len(), 5);
-        }
-        assert_eq!(rich_range(&ListPresentation::default(), 15, 0), 0..8);
-    }
-
 }

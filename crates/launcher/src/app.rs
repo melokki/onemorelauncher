@@ -35,6 +35,7 @@ impl Notice {
 }
 
 pub const SEARCH_ID: &str = "launcher-search";
+pub const RICH_SCROLL_ID: &str = "launcher-rich-results";
 const SCAN_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -66,6 +67,7 @@ pub enum Message {
     MoveUp(window::Id),
     MoveDown(window::Id),
     Scroll(window::Id, mouse::ScrollDelta),
+    RichScrolled(window::Id, u64, f32, f32),
     IconLoaded(PathBuf, Duration, Result<Option<IconPixels>, String>),
     Activate(window::Id),
     ToggleActions(window::Id),
@@ -102,6 +104,7 @@ struct App {
     icons: IconCache,
     icons_pending: bool,
     scroll_pixels: f32,
+    rich_viewport: window_layout::RichViewport,
     theme: LauncherTheme,
     window: WindowState,
     requested_height: u16,
@@ -289,6 +292,7 @@ impl App {
             icons: IconCache::default(),
             icons_pending: false,
             scroll_pixels: 0.0,
+            rich_viewport: window_layout::RichViewport::default(),
             theme,
             window: WindowState::Hidden,
             requested_height: window_layout::FULL_HEIGHT,
@@ -487,9 +491,29 @@ impl App {
         self.plugins.invoke(row)
     }
 
+    fn move_selection(&mut self, delta: i32) -> Task<Message> {
+        if let Some(palette) = &mut self.palette { palette.move_selection(delta); }
+        else if self.plugins.active.is_some() {
+            self.plugins.move_selection(delta);
+            if !self.plugins.busy && let Some(target) = self.selected_reveal_offset() {
+                return self.rich_scroll_to(target);
+            }
+        } else if delta < 0 { self.search.move_up(); }
+        else { self.search.move_down(); }
+        Task::none()
+    }
+
     fn activate(&mut self) -> Task<Message> {
         if let Some(palette) = &self.palette { return self.choose_action(palette.token, palette.selected); }
-        if self.plugins.active.is_some() { return self.activate_plugin(None); }
+        if self.plugins.active.is_some() {
+            if self.rich_viewport.restore_pending { return Task::none(); }
+            // Mouse scrolling does not select a different meeting. Enter must
+            // reveal a hidden selection before it is allowed to activate it.
+            if !self.plugins.busy && let Some(target) = self.selected_reveal_offset() {
+                return self.rich_scroll_to(target);
+            }
+            return self.activate_plugin(None);
+        }
         let Some(entry) = self.search.selected() else { return Task::none() };
         self.launch_path(entry.path.clone())
     }
@@ -504,12 +528,78 @@ impl App {
         background("oml-launch", move || applications::launch(&path), move |result| Message::LaunchFinished(id, launched_path, result))
     }
 
+    fn rich_list(&self) -> Option<&oml_plugin_sdk::presentation::ListPresentation> {
+        self.plugins.reply.as_ref().and_then(|reply| {
+            reply.list.as_ref().filter(|list| list.status.is_none() && !reply.items.is_empty())
+        })
+    }
+
+    fn rich_scroll_to(&mut self, offset: f32) -> Task<Message> {
+        self.rich_viewport.offset = offset;
+        operation::scroll_to(Id::new(RICH_SCROLL_ID), operation::AbsoluteOffset { x: None, y: Some(offset) })
+    }
+
+    fn selected_reveal_offset(&self) -> Option<f32> {
+        let list = self.rich_list()?;
+        let height = self.rich_viewport.height?;
+        let current = self.rich_viewport.offset;
+        let target = window_layout::rich_reveal_offset(list, self.plugins.selected, current, height);
+        ((target - current).abs() > 0.01).then_some(target)
+    }
+
+    fn restore_rich_scroll(&mut self) -> Task<Message> {
+        if !self.rich_viewport.restore_pending || self.resize_pending || self.palette.is_some()
+            || self.rich_list().is_none() || !matches!(self.window, WindowState::Visible(_)) {
+            return Task::none();
+        }
+        self.rich_viewport.restore_pending = false;
+        // A redraw can report the viewport before ResizeFinished is delivered.
+        // Keep that measurement, but never let it overwrite the saved offset.
+        let target = if self.rich_viewport.reveal_on_measure {
+            self.selected_reveal_offset().unwrap_or(self.rich_viewport.offset)
+        } else { self.rich_viewport.offset };
+        self.rich_scroll_to(target)
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         if self.quitting {
             return if matches!(message, Message::PluginsStopped) { iced::exit() } else { Task::none() };
         }
+        let had_list = self.rich_list().is_some();
+        let had_palette = self.palette.is_some();
+        let had_search = self.plugins.rich_view && !self.plugins.reply.as_ref().is_some_and(|reply|
+            reply.list.as_ref().is_some_and(|list| list.status.is_some()));
+        let accepted_reply = matches!(&message, Message::PluginResults(generation, Ok(_)) if *generation == self.plugins.generation());
         let task = self.update_inner(message);
-        Task::batch([task, self.load_visible_icons(), self.resize_for_content()])
+        let has_list = self.rich_list().is_some();
+        let mut focus = Task::none();
+        if !has_list {
+            self.rich_viewport = window_layout::RichViewport::default();
+        } else if !had_list {
+            self.rich_viewport = window_layout::RichViewport { reveal_on_measure: true, restore_pending: true, ..Default::default() };
+        } else if had_palette && self.palette.is_none() {
+            // Compact menus replace the widget tree. Restore the exact previous
+            // offset after returning to the full window, not a centered page.
+            self.rich_viewport.restore_pending = true;
+        }
+        if accepted_reply && let Some(height) = self.rich_viewport.height
+            && let Some(list) = self.rich_list()
+            && let Some(reply) = &self.plugins.reply {
+            let (_, content_height) = window_layout::rich_row_bounds(list, reply.items.len() - 1);
+            let maximum = (content_height - height).max(0.0);
+            if self.rich_viewport.offset > maximum {
+                self.rich_viewport.offset = maximum;
+                self.rich_viewport.restore_pending = true;
+            }
+        }
+        if accepted_reply && !had_search && self.palette.is_none() && self.plugins.rich_view
+            && self.plugins.reply.as_ref().is_some_and(|reply| reply.list.as_ref().is_some_and(|list| list.status.is_none()))
+            && matches!(self.window, WindowState::Visible(_)) {
+            focus = operation::focus(Id::new(SEARCH_ID));
+        }
+        let resize = self.resize_for_content();
+        let restore = self.restore_rich_scroll();
+        Task::batch([task, focus, self.load_visible_icons(), resize, restore])
     }
 
     fn resize_for_content(&mut self) -> Task<Message> {
@@ -1041,16 +1131,33 @@ impl App {
                 if self.palette.take().is_some() { operation::focus(Id::new(SEARCH_ID)) } else { self.dismiss() }
             }
             Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
-            Message::MoveUp(id) if self.is_visible(id) => {
-                if let Some(palette) = &mut self.palette { palette.move_selection(-1); } else if self.plugins.active.is_some() { self.plugins.move_selection(-1); } else { self.search.move_up(); }
-                Task::none()
-            }
-            Message::MoveDown(id) if self.is_visible(id) => {
-                if let Some(palette) = &mut self.palette { palette.move_selection(1); } else if self.plugins.active.is_some() { self.plugins.move_selection(1); } else { self.search.move_down(); }
+            Message::MoveUp(id) if self.is_visible(id) => self.move_selection(-1),
+            Message::MoveDown(id) if self.is_visible(id) => self.move_selection(1),
+            Message::RichScrolled(id, generation, offset, height) if self.is_visible(id)
+                && generation == self.plugins.generation() && self.palette.is_none()
+                && self.rich_list().is_some()
+                && offset.is_finite() && offset >= 0.0 && height.is_finite() && height > 0.0 => {
+                if self.resize_pending || self.rich_viewport.restore_pending {
+                    if self.rich_viewport.reveal_on_measure { self.rich_viewport.height = Some(height); }
+                    return Task::none();
+                }
+                self.rich_viewport.height = Some(height);
+                self.rich_viewport.offset = offset;
+                if std::mem::take(&mut self.rich_viewport.reveal_on_measure) {
+                    // A larger final viewport may already fit the initial
+                    // selection. Recompute from the top instead of centering.
+                    let list = self.rich_list().expect("checked rich list");
+                    let target = window_layout::rich_reveal_offset(list, self.plugins.selected, 0.0, height);
+                    if (target - offset).abs() > 0.01 { return self.rich_scroll_to(target); }
+                }
                 Task::none()
             }
             Message::Scroll(id, delta) if self.is_visible(id) => {
-                if self.palette.as_ref().is_some_and(|palette| palette.kind == PaletteKind::Details) { return Task::none(); }
+                // The native rich scrollable owns wheel/trackpad events. The
+                // global listener also receives captured events, so never route
+                // them through the legacy row-selection handler in this view.
+                if self.palette.as_ref().is_some_and(|palette| palette.kind == PaletteKind::Details)
+                    || (self.palette.is_none() && self.plugins.rich_view) { return Task::none(); }
                 let rows = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => {
                         self.scroll_pixels = 0.0;
@@ -1058,7 +1165,7 @@ impl App {
                     }
                     mouse::ScrollDelta::Pixels { y, .. } => {
                         self.scroll_pixels += -y;
-                        let row_pitch = if self.palette.is_some() { window_layout::ACTION_ROW_HEIGHT } else if self.plugins.rich_view { window_layout::RICH_ROW_HEIGHT } else if self.plugins.active.is_some() { window_layout::PLUGIN_ROW_HEIGHT } else { window_layout::APP_ROW_HEIGHT };
+                        let row_pitch = if self.palette.is_some() { window_layout::ACTION_ROW_HEIGHT } else if self.plugins.active.is_some() { window_layout::PLUGIN_ROW_HEIGHT } else { window_layout::APP_ROW_HEIGHT };
                         let row_pitch = f32::from(row_pitch + window_layout::ROW_GAP);
                         let rows = (self.scroll_pixels / row_pitch).trunc().clamp(-6.0, 6.0) as i32;
                         if rows != 0 { self.scroll_pixels %= row_pitch; }
