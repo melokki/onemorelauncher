@@ -120,6 +120,13 @@ impl Palette {
         } else { color }
     }
 
+    /// Distinguish dates outside the displayed month from selectable weekends.
+    /// Keep a subtle, theme-relative contrast rather than hard-coding grey.
+    pub fn calendar_adjacent_date(self) -> Color {
+        let (a, b) = (self.muted, self.background);
+        Color::from_rgb(a.r * 0.8 + b.r * 0.2, a.g * 0.8 + b.g * 0.2, a.b * 0.8 + b.b * 0.2)
+    }
+
     pub fn filter_control(self, status: button::Status) -> button::Style {
         let mut style = self.result(false, status);
         style.background = Some(if matches!(status, button::Status::Hovered | button::Status::Pressed) { self.selection.into() } else { self.surface.into() });

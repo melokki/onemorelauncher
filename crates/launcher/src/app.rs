@@ -36,6 +36,7 @@ impl Notice {
 
 pub const SEARCH_ID: &str = "launcher-search";
 pub const GRID_JUMP_ID: &str = "grid-date-jump";
+pub const GRID_PREVIEW_SCROLL_ID: &str = "grid-preview-scroll";
 pub const RICH_SCROLL_ID: &str = "launcher-rich-results";
 const SCAN_TTL: Duration = Duration::from_secs(30);
 
@@ -535,10 +536,18 @@ impl App {
     }
 
     fn move_grid(&mut self, horizontal: bool, direction: i32) -> Task<Message> {
-        let Some(query) = self.plugins.move_grid_selection(horizontal, direction) else { return Task::none(); };
+        let previous = self.plugins.selected;
+        let Some(query) = self.plugins.move_grid_selection(horizontal, direction) else {
+            return self.reset_grid_preview_after_selection(previous);
+        };
         let Some(mut value) = self.plugins.active.clone() else { return Task::none(); };
         value.query = query;
         self.open_plugin(value)
+    }
+
+    fn reset_grid_preview_after_selection(&self, previous: usize) -> Task<Message> {
+        if self.plugins.selected == previous { return Task::none(); }
+        operation::scroll_to(Id::new(GRID_PREVIEW_SCROLL_ID), operation::AbsoluteOffset { x: None, y: Some(0.0) })
     }
 
     fn submit_grid_jump(&mut self, month: Option<u32>) -> Task<Message> {
@@ -1249,8 +1258,9 @@ impl App {
                 Task::none()
             }
             Message::GridSelect(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => {
+                let previous = self.plugins.selected;
                 self.plugins.select_grid_cell(generation, &id);
-                Task::none()
+                self.reset_grid_preview_after_selection(previous)
             }
             Message::GridMove(id, direction) if self.is_visible(id) && self.palette.is_none() => {
                 self.move_grid(true, direction)

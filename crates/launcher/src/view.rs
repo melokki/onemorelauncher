@@ -1,7 +1,7 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
 use crate::actions::{Palette as ActionPalette, PaletteKind};
 use crate::semantic_icons::semantic_icon;
-use crate::app::{Message, Notice, GRID_JUMP_ID, RICH_SCROLL_ID, SEARCH_ID};
+use crate::app::{Message, Notice, GRID_JUMP_ID, GRID_PREVIEW_SCROLL_ID, RICH_SCROLL_ID, SEARCH_ID};
 use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
@@ -281,14 +281,18 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
         }
         for cell in cells {
             let selected = cell.result_id.as_deref().is_some_and(|id| Some(id) == selected_id);
-            let color = if cell.highlighted { p.accent_bright } else { tone_color(cell.tone, selected, p) };
+            let color = if cell.highlighted { p.accent_bright }
+                else if selected && grid.date_jump.is_some() { p.selection_text }
+                else if cell.result_id.is_none() && grid.date_jump.is_some() { p.calendar_adjacent_date() }
+                else { tone_color(cell.tone, selected, p) };
             let mut markers = iced::widget::Row::new().spacing(3).align_y(Alignment::Center);
             for rgb in &cell.markers {
-                let color = p.identity_marker(Some(*rgb), selected, cell.tone == Tone::Muted);
+                let color = p.identity_marker(Some(*rgb), selected, cell.tone == Tone::Muted && grid.date_jump.is_none());
                 markers = markers.push(container(text("")).width(4).height(4).style(move |_| container::Style::default()
                     .background(color).border(Border { radius: 2.0.into(), ..Border::default() })));
             }
-            let label = column![text(shorten(&cell.label, 8)).size(16).color(color),
+            let label = column![container(text(shorten(&cell.label, 8)).size(16).line_height(iced::Pixels(22.0)).color(color))
+                    .height(22).align_y(iced::alignment::Vertical::Center),
                 container(markers).height(6).align_y(iced::alignment::Vertical::Center)]
                 .spacing(2).align_x(Alignment::Center);
             let content = container(label).width(Length::Fill).height(Length::Fill)
@@ -311,57 +315,71 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
     let mut detail = row![text(shorten(context, 42)).size(12).color(p.muted).width(Length::Fill)].spacing(4).align_y(Alignment::Center);
     if grid.date_jump.is_none() && let Some(button) = control(GridControlKind::Reset, "") { detail = detail.push(button); }
     let body: Element<'a, Message> = if grid.split_preview {
+        let preview_height = window_layout::grid_body_height(grid.cells.len() / usize::from(grid.columns), !grid.headings.is_empty()).max(280);
         let selected_cell = grid.cells.iter().find(|cell| cell.result_id.as_deref().is_some_and(|id| Some(id) == selected_id));
-        let mut preview = Column::new().spacing(10).width(Length::Fill);
+        let mut preview = Column::new().spacing(10).width(Length::Fill).height(Length::Fill);
         if let Some(item) = reply.items.get(state.selected) {
             preview = preview.push(text(shorten(&item.title, 36)).size(18).color(p.foreground));
             if let Some(data) = selected_cell.and_then(|cell| cell.preview.as_ref()) {
-                preview = preview.push(text(shorten(&data.summary, 48)).size(12).color(p.muted));
-                preview = preview.push(container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()));
-                for entry in &data.rows {
-                    let color = p.identity_marker(Some(entry.marker_rgb), false, false);
-                    let stripe = container(text("")).width(3).height(36).style(move |_| container::Style::default()
-                        .background(color).border(Border { radius: 1.5.into(), ..Border::default() }));
-                    let labels = column![text(shorten(&entry.subtitle, 36)).size(12).color(p.muted),
-                        text(shorten(&entry.title, 32)).size(14).color(p.foreground)].spacing(2).width(Length::Fill);
-                    preview = preview.push(row![stripe, labels].spacing(8).align_y(Alignment::Center));
-                }
-                if data.total as usize > data.rows.len() {
-                    preview = preview.push(text(format!("+{} more", data.total as usize - data.rows.len())).size(12).color(p.muted));
-                }
-                if data.total > 0 && let Some(action) = item.actions.first() {
-                    preview = preview.push(button(container(text(shorten(&action.label, 32)).size(13).color(p.foreground))
-                        .width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
-                        .width(Length::Fill).padding(8).style(move |_, status| p.filter_control(status))
-                        .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
+                if data.total == 0 {
+                    preview = preview.push(container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()));
+                    preview = preview.push(container(column![semantic_icon(Icon::Calendar, p.muted, 32),
+                        text(shorten(&data.summary, 48)).size(15).color(p.foreground)]
+                        .spacing(10).align_x(Alignment::Center))
+                        .width(Length::Fill).height(Length::Fill)
+                        .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center));
+                } else {
+                    preview = preview.push(text(shorten(&data.summary, 48)).size(12).color(p.muted));
+                    preview = preview.push(container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()));
+                    let mut events = Column::new().spacing(10).width(Length::Fill);
+                    for entry in &data.rows {
+                        let color = p.identity_marker(Some(entry.marker_rgb), false, false);
+                        let stripe = container(text("")).width(3).height(36).style(move |_| container::Style::default()
+                            .background(color).border(Border { radius: 1.5.into(), ..Border::default() }));
+                        let labels = column![text(shorten(&entry.subtitle, 48)).size(12).color(p.muted),
+                            text(shorten(&entry.title, 64)).size(14).color(p.foreground)].spacing(2).width(Length::Fill);
+                        events = events.push(row![stripe, labels].spacing(8).align_y(Alignment::Center));
+                    }
+                    if data.total as usize > data.rows.len() {
+                        events = events.push(text(format!("+{} more", data.total as usize - data.rows.len())).size(12).color(p.muted));
+                    }
+                    // Only the event list scrolls. Keep the date, count and action
+                    // visible even when long event names require extra space.
+                    preview = preview.push(grid_preview_scroll(events));
+                    if let Some(action) = item.actions.first() {
+                        preview = preview.push(button(container(text(shorten(&action.label, 32)).size(13).color(p.foreground))
+                            .width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
+                            .width(Length::Fill).padding(8).style(move |_, status| p.filter_control(status))
+                            .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
+                    }
                 }
             } else if let Some(recovery) = &grid.recovery {
                 preview = preview.push(container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()));
-                preview = preview.push(semantic_icon(Icon::Info, p.accent_bright, 28));
-                preview = preview.push(text(recovery.title.as_str()).size(17).color(p.foreground));
-                preview = preview.push(text(recovery.message.as_str()).size(14).color(p.muted).width(Length::Fill));
+                let mut recovery_content = column![semantic_icon(Icon::Info, p.accent_bright, 28),
+                    text(recovery.title.as_str()).size(17).color(p.foreground),
+                    text(recovery.message.as_str()).size(14).color(p.muted).width(Length::Fill)].spacing(10);
                 if let Some(action) = recovery.result_id.as_ref().and_then(|id| reply.items.iter().find(|item| &item.id == id))
                     .and_then(|item| item.actions.first()) {
-                    preview = preview.push(button(container(hint("a", &action.label, p)).width(Length::Fill)
+                    recovery_content = recovery_content.push(button(container(hint("a", &action.label, p)).width(Length::Fill)
                         .align_x(iced::alignment::Horizontal::Center)).width(Length::Fill).padding(8)
                         .style(move |_, status| p.filter_control(status))
                         .on_press_maybe((!state.busy && !state.recovery_waiting()).then_some(Message::GridRecoveryInvoke(state.generation()))));
                 }
                 if state.recovery_waiting() {
-                    preview = preview.push(text("Waiting for access…").size(12).color(p.muted));
+                    recovery_content = recovery_content.push(text("Waiting for access…").size(12).color(p.muted));
                 }
-                preview = preview.push(button(container(hint("r", "Refresh", p)).width(Length::Fill)
+                recovery_content = recovery_content.push(button(container(hint("r", "Refresh", p)).width(Length::Fill)
                     .align_x(iced::alignment::Horizontal::Center)).width(Length::Fill).padding(8)
                     .style(move |_, status| p.filter_control(status))
                     .on_press_maybe((!state.busy).then_some(Message::GridRecoveryRefresh(state.generation()))));
+                preview = preview.push(grid_preview_scroll(recovery_content));
             } else {
                 preview = preview.push(text("Preview unavailable").size(14).color(p.muted));
             }
         }
         row![container(body).width(Length::FillPortion(3)),
-            container(text("")).width(1).height(365).style(move |_| p.divider()),
-            container(iced::widget::scrollable(preview).height(365).direction(iced::widget::scrollable::Direction::Vertical(
-                iced::widget::scrollable::Scrollbar::default().width(6.0).scroller_width(4.0).margin(2.0).spacing(6.0)))).width(Length::FillPortion(2))]
+            container(text("")).width(1).height(u32::from(preview_height)).style(move |_| p.divider()),
+            container(preview).height(u32::from(preview_height)).width(Length::FillPortion(2))]
             .spacing(14).into()
     } else { body.into() };
     let primary = reply.items.get(state.selected).and_then(|item| item.actions.first()).map_or("Open", |action| action.label.as_str());
@@ -378,6 +396,13 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
         layers = layers.push(grid_jump_overlay(current, draft, state.generation(), p));
     }
     layers.into()
+}
+
+fn grid_preview_scroll<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
+    iced::widget::scrollable(content).id(Id::new(GRID_PREVIEW_SCROLL_ID)).width(Length::Fill).height(Length::Fill)
+        .direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::default().width(6.0).scroller_width(4.0).margin(2.0).spacing(6.0)))
+        .into()
 }
 
 fn grid_jump_overlay<'a>(current: oml_plugin_sdk::presentation::GridDateJump, draft: &'a str,

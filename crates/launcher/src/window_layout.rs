@@ -25,6 +25,13 @@ pub const CONTENT_PADDING: u16 = 14 - PANEL_INSET;
 pub const ROW_GAP: u16 = 3;
 pub const VISIBLE_ROWS: usize = oml_core::VISIBLE_RESULTS;
 
+/// Match the actual calendar lanes, including the optional heading row.
+/// Both the preview and separator use this height instead of a magic number.
+pub fn grid_body_height(rows: usize, headings: bool) -> u16 {
+    let rows = rows.clamp(1, 6) as u16;
+    rows * GRID_CELL_HEIGHT + (rows - 1) * ROW_GAP + if headings { 20 + ROW_GAP } else { 0 }
+}
+
 pub fn action_range(count: usize, selected: usize) -> std::ops::Range<usize> {
     viewport_range(count, selected, VISIBLE_ROWS)
 }
@@ -134,6 +141,14 @@ pub fn actions(count: usize, preview: bool) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_preview_matches_lane_geometry() {
+        assert_eq!(grid_body_height(6, true), 362);
+        assert_eq!(grid_body_height(6, false), 339);
+        assert_eq!(grid_body_height(1, true), 77);
+        assert_eq!(grid_body_height(1, false), 54);
+    }
 
     #[test]
     fn action_viewport_stays_full_and_contains_selection() {
