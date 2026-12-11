@@ -326,6 +326,25 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
                         .width(Length::Fill).padding(8).style(move |_, status| p.filter_control(status))
                         .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
                 }
+            } else if let Some(recovery) = &grid.recovery {
+                preview = preview.push(container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()));
+                preview = preview.push(semantic_icon(Icon::Info, p.accent_bright, 28));
+                preview = preview.push(text(recovery.title.as_str()).size(17).color(p.foreground));
+                preview = preview.push(text(recovery.message.as_str()).size(14).color(p.muted).width(Length::Fill));
+                if let Some(action) = recovery.result_id.as_ref().and_then(|id| reply.items.iter().find(|item| &item.id == id))
+                    .and_then(|item| item.actions.first()) {
+                    preview = preview.push(button(container(hint("a", &action.label, p)).width(Length::Fill)
+                        .align_x(iced::alignment::Horizontal::Center)).width(Length::Fill).padding(8)
+                        .style(move |_, status| p.filter_control(status))
+                        .on_press_maybe((!state.busy && !state.recovery_waiting()).then_some(Message::GridRecoveryInvoke(state.generation()))));
+                }
+                if state.recovery_waiting() {
+                    preview = preview.push(text("Waiting for access…").size(12).color(p.muted));
+                }
+                preview = preview.push(button(container(hint("r", "Refresh", p)).width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)).width(Length::Fill).padding(8)
+                    .style(move |_, status| p.filter_control(status))
+                    .on_press_maybe((!state.busy).then_some(Message::GridRecoveryRefresh(state.generation()))));
             } else {
                 preview = preview.push(text("Preview unavailable").size(14).color(p.muted));
             }

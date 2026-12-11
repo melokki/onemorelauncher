@@ -13,7 +13,7 @@ use oml_plugin_sdk::{
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
     settings::Values,
 };
-use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::Path, sync::mpsc, thread::JoinHandle, time::{Duration, Instant}};
 
 const LIMIT: u16 = 6;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -297,6 +297,7 @@ pub struct PluginSearch {
     pub rich_view: bool,
     pub grid_view: bool,
     pub grid_jump: Option<String>,
+    recovery_wait: Option<(Instant, String)>,
     pub search_placeholder: Option<String>,
     // Layout-only metadata, never a source of actionable filter targets.
     pub header_filter: Option<Filter>,
@@ -331,6 +332,7 @@ impl PluginSearch {
         self.rich_view = false;
         self.grid_view = false;
         self.grid_jump = None;
+        self.recovery_wait = None;
         self.search_placeholder = None;
         self.header_filter = None;
         self.navigation = None;
@@ -342,6 +344,7 @@ impl PluginSearch {
     }
     pub fn set(&mut self, value: PluginActivation, trigger: Trigger, paths: &Paths) -> Task<Message> {
         self.grid_jump = None;
+        self.recovery_wait = None;
         let cached = if self.active.as_ref().is_some_and(|active| active.plugin == value.plugin) { self.presentation.take() } else { None };
         // Preserve only layout hints while a replacement query is pending.
         // Old result IDs and action leases must never survive a new query.
@@ -442,11 +445,17 @@ impl PluginSearch {
                     }
                     self.presentation = Some(reply.presentation.clone());
                     self.reply = Some(reply);
+                    // A grant, denial or other state transition ends the wait.
+                    if self.recovery_wait.as_ref().is_some_and(|(_, action)|
+                        self.grid_recovery_action().is_none_or(|(_, current)| current != action.as_str())) {
+                        self.recovery_wait = None;
+                    }
                 },
                 Err(error) => {
                     self.reply = None;
                     self.header_filter = None;
                     self.restore_selection = None;
+                    self.recovery_wait = None;
                     self.notice = Some(Notice::Error(error));
                 },
             }
@@ -487,6 +496,57 @@ impl PluginSearch {
         if let Some(month) = month { crate::grid_jump::month_query(draft, current, month) }
         else { crate::grid_jump::parse(draft) }
     }
+    fn grid_recovery_action(&self) -> Option<(&str, &str)> {
+        let reply = self.reply.as_ref()?;
+        let id = reply.list.as_ref()?.grid.as_ref()?.recovery.as_ref()?.result_id.as_deref()?;
+        let item = reply.items.iter().find(|item| item.id == id)?;
+        Some((id, item.actions.first()?.id.as_str()))
+    }
+
+    pub fn recovery_waiting(&self) -> bool {
+        self.recovery_wait.as_ref().is_some_and(|(until, _)| Instant::now() < *until)
+    }
+
+    pub fn start_grid_recovery(&mut self, generation: u64) -> Option<(Instant, Task<Message>)> {
+        if self.busy || self.grid_jump.is_some() || !self.grid_view || generation != self.generation
+            || self.recovery_waiting() || self.active.is_none() { return None; }
+        let (id, action) = self.grid_recovery_action()?;
+        let (id, action) = (id.to_owned(), action.to_owned());
+        let until = Instant::now() + Duration::from_secs(120);
+        self.recovery_wait = Some((until, action));
+        // Unlike row activation, this must not select the recovery target.
+        Some((until, self.invoke(Some((generation, id)))))
+    }
+
+    pub fn refresh_grid_recovery(&mut self, generation: u64, paths: &Paths) -> Task<Message> {
+        if self.busy || self.grid_jump.is_some() || !self.grid_view || generation != self.generation
+            || self.active.is_none() { return Task::none(); }
+        let Some(reply) = &self.reply else { return Task::none(); };
+        if reply.list.as_ref().and_then(|list| list.grid.as_ref()).and_then(|grid| grid.recovery.as_ref()).is_none() {
+            return Task::none();
+        }
+        self.restore_selection = reply.items.get(self.selected).map(|item| item.id.clone());
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        self.notice = None;
+        self.pump(paths)
+    }
+
+    pub fn tick_grid_recovery(&mut self, until: Instant, paths: &Paths) -> Option<Task<Message>> {
+        if self.recovery_wait.as_ref().is_none_or(|(token, _)| *token != until) { return None; }
+        if Instant::now() >= until {
+            self.recovery_wait = None;
+            return None;
+        }
+        Some(self.refresh_grid_recovery(self.generation, paths))
+    }
+
+    pub fn stop_grid_recovery(&mut self, until: Instant) {
+        if self.recovery_wait.as_ref().is_some_and(|(token, _)| *token == until) {
+            self.recovery_wait = None;
+        }
+    }
+
     pub fn select_grid_cell(&mut self, generation: u64, id: &str) {
         if self.busy || self.grid_jump.is_some() || !self.grid_view || generation != self.generation { return; }
         let Some(reply) = &self.reply else { return; };
@@ -553,7 +613,7 @@ impl PluginSearch {
         let current = generation == self.generation && self.active.is_some();
         if !succeeded || !self.reusable {
             self.stop_worker();
-            if current { self.reply = None; self.header_filter = None; }
+            if current { self.reply = None; self.header_filter = None; self.recovery_wait = None; }
         }
         // A successful invocation consumes the old runtime lease. Refresh the
         // same foreground session before enabling any further actions.
@@ -595,7 +655,7 @@ mod tests {
     #[test]
     fn grid_navigation_skips_decorative_cells_and_never_selects_controls() {
         use oml_plugin_sdk::presentation::{GridCell, GridPresentation, Tone};
-        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(), split_preview: false, date_jump: None,
+        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(), split_preview: false, date_jump: None, recovery: None,
             cells: [None, Some("a"), Some("b"), Some("c"), None, Some("d"), Some("e"), Some("f"), Some("g")]
                 .into_iter().map(|id| GridCell { label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
                     tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None }).collect() };
@@ -619,7 +679,7 @@ mod tests {
             actions: vec![Action { id: "open".into(), label: "Open".into() }],
         }).collect();
         reply.list.as_mut().unwrap().grid = Some(GridPresentation {
-            columns: 2, headings: Vec::new(), split_preview: true, date_jump: None, controls: vec![],
+            columns: 2, headings: Vec::new(), split_preview: true, date_jump: None, recovery: None, controls: vec![],
             cells: ["first", "second"].into_iter().map(|id| GridCell {
                 label: id.into(), result_id: Some(id.into()), tone: Tone::Normal,
                 highlighted: false, markers: Vec::new(), preview: None,
@@ -637,6 +697,51 @@ mod tests {
         assert!(inbox.try_recv().is_err());
         assert_eq!(state.generation(), 7);
         assert!(state.reply.is_some());
+    }
+
+    #[test]
+    fn grid_recovery_invokes_only_the_current_target_and_restores_date() {
+        use oml_plugin_sdk::presentation::{GridCell, GridPresentation, GridRecovery, Tone};
+        use oml_plugin_sdk::protocol::{Action, SearchResult};
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut reply = empty_reply(&control, true);
+        reply.items = [("first", "open"), ("second", "open"), ("access", "request-access")].into_iter().map(|(id, action)| SearchResult {
+            id: id.into(), title: id.into(), subtitle: None, preview: None,
+            actions: vec![Action { id: action.into(), label: action.into() }],
+        }).collect();
+        reply.list.as_mut().unwrap().grid = Some(GridPresentation {
+            columns: 2, headings: Vec::new(), controls: Vec::new(), split_preview: true, date_jump: None,
+            recovery: Some(GridRecovery { title: "Access required".into(), message: "Allow access".into(), result_id: Some("access".into()) }),
+            cells: ["first", "second"].into_iter().map(|id| GridCell {
+                label: id.into(), result_id: Some(id.into()), tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None,
+            }).collect(),
+        });
+        let mut state = PluginSearch { active: Some(command_activation()), reusable: true, grid_view: true,
+            worker_control: Some(control.clone()), reply: Some(reply.clone()), selected: 1, generation: 7, ..Default::default() };
+        assert!(state.start_grid_recovery(6).is_none());
+        let (until, _) = state.start_grid_recovery(7).unwrap();
+        assert!(state.recovery_waiting());
+        let WorkerRequest::Invoke(action) = inbox.try_recv().unwrap() else { panic!("expected authorization action"); };
+        assert_eq!(action.invocation.result_id, "access");
+        assert_eq!(action.invocation.action_id, "request-access");
+        assert_eq!(state.selected, 1);
+        assert!(state.start_grid_recovery(7).is_none());
+        let (current, _) = state.action_finished(7, true, true, &paths);
+        assert!(current);
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Query(_))));
+        let _ = state.results(state.generation(), Ok(reply.clone()), &paths);
+        assert_eq!(state.selected, 1);
+        assert!(state.recovery_waiting());
+        assert!(state.tick_grid_recovery(until, &paths).is_some());
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Query(_))));
+        reply.items.pop();
+        reply.list.as_mut().unwrap().grid.as_mut().unwrap().recovery = None;
+        let _ = state.results(state.generation(), Ok(reply), &paths);
+        assert_eq!(state.selected, 1);
+        assert!(!state.recovery_waiting());
+        assert!(state.tick_grid_recovery(until, &paths).is_none());
+        state.clear();
     }
 
     #[test]
@@ -694,7 +799,7 @@ mod tests {
         let mut reply = empty_reply(&control, true);
         reply.list.as_mut().unwrap().grid = Some(GridPresentation {
             columns: 1, headings: Vec::new(), cells: Vec::new(), controls: Vec::new(),
-            split_preview: false, date_jump: None,
+            split_preview: false, date_jump: None, recovery: None,
         });
         let mut value = command_activation();
         value.query = "2027-01-11".into();

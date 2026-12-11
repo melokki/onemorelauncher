@@ -70,6 +70,19 @@ pub struct GridPresentation {
     /// YYYY-MM-DD in the same command; this grants no action authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_jump: Option<GridDateJump>,
+    /// A shared status panel when cell previews are unavailable. The optional
+    /// recovery button references one existing result, never a cell or control.
+    /// A recovery action returning Done allows the host to refresh this grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<GridRecovery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridRecovery {
+    pub title: String,
+    pub message: String,
+    pub result_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +186,17 @@ impl GridPresentation {
             if !roles.insert(control.kind) || !targets.insert(control.result_id.as_str())
                 || !items.iter().any(|item| item.id == control.result_id && item.actions.len() == 1 && text(&item.title, 64)) {
                 return Err("invalid grid control");
+            }
+        }
+        if let Some(recovery) = &self.recovery {
+            if !self.split_preview || !text(&recovery.title, 80) || !text(&recovery.message, 300)
+                || self.cells.iter().any(|cell| cell.preview.is_some() || !cell.markers.is_empty()) {
+                return Err("invalid grid recovery panel");
+            }
+            if let Some(id) = &recovery.result_id
+                && (!targets.insert(id.as_str())
+                    || !items.iter().any(|item| item.id == *id && item.actions.len() == 1)) {
+                return Err("invalid grid recovery target");
             }
         }
         if targets.len() != items.len() { return Err("grid must cover every result"); }

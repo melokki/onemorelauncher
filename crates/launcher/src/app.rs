@@ -71,6 +71,10 @@ pub enum Message {
     GridSelect(u64, String),
     GridKey(window::Id, GridControlKind),
     GridControl(u64, GridControlKind),
+    GridRecoveryInvoke(u64),
+    GridRecoveryRefresh(u64),
+    GridRecoveryKey(window::Id, bool),
+    GridRecoveryTick(Instant, bool),
     GridJumpKey(window::Id),
     GridJumpOpen(u64),
     GridJumpInput(u64, String),
@@ -523,6 +527,11 @@ impl App {
         } else if delta < 0 { self.search.move_up(); }
         else { self.search.move_down(); }
         Task::none()
+    }
+
+    fn start_grid_recovery(&mut self, generation: u64) -> Task<Message> {
+        self.plugins.start_grid_recovery(generation).map_or_else(Task::none, |(until, task)|
+            Task::batch([task, grid_recovery_timer(until)]))
     }
 
     fn submit_grid_jump(&mut self, month: Option<u32>) -> Task<Message> {
@@ -981,7 +990,9 @@ impl App {
             }
             Message::Unfocused(id) if self.is_visible(id) && self.has_focus => {
                 self.has_focus = false;
-                if self.preferences.general.dismiss_on_focus_loss { self.dismiss() } else { Task::none() }
+                // Keep the calendar mounted while its explicit OS authorization
+                // dialog or settings recovery is in progress. Escape still closes it.
+                if self.preferences.general.dismiss_on_focus_loss && !self.plugins.recovery_waiting() { self.dismiss() } else { Task::none() }
             }
             Message::Unfocused(id) if self.window == WindowState::Opening(id) => {
                 self.has_focus = false;
@@ -1129,7 +1140,12 @@ impl App {
                             iced::clipboard::write(text)
                         }
                     }
-                    Ok(Outcome::Done) => { self.plugins.notice = Some(Notice::Info(if self.plugins.retained_list() { "Action completed" } else { "Action completed. Edit the query to search again." }.into())); Task::none() }
+                    Ok(Outcome::Done) => {
+                        if !self.plugins.recovery_waiting() {
+                            self.plugins.notice = Some(Notice::Info(if self.plugins.retained_list() { "Action completed" } else { "Action completed. Edit the query to search again." }.into()));
+                        }
+                        Task::none()
+                    }
                     Ok(Outcome::ReplaceQuery(query)) => {
                         if let Some(mut value) = self.plugins.active.clone() {
                             value.query = query;
@@ -1178,6 +1194,21 @@ impl App {
             Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
             Message::MoveUp(id) if self.is_visible(id) => self.move_selection(-1),
             Message::MoveDown(id) if self.is_visible(id) => self.move_selection(1),
+            Message::GridRecoveryInvoke(generation) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.start_grid_recovery(generation),
+            Message::GridRecoveryRefresh(generation) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.plugins.refresh_grid_recovery(generation, &self.paths),
+            Message::GridRecoveryKey(id, invoke) if self.is_visible(id) && self.palette.is_none() => {
+                let generation = self.plugins.generation();
+                if invoke { self.start_grid_recovery(generation) }
+                else { self.plugins.refresh_grid_recovery(generation, &self.paths) }
+            }
+            Message::GridRecoveryTick(until, success) => {
+                if !success || !matches!(self.window, WindowState::Visible(_)) {
+                    self.plugins.stop_grid_recovery(until);
+                    Task::none()
+                } else if let Some(task) = self.plugins.tick_grid_recovery(until, &self.paths) {
+                    Task::batch([task, grid_recovery_timer(until)])
+                } else { Task::none() }
+            }
             Message::GridJumpKey(id) if self.is_visible(id) && self.palette.is_none() => {
                 if self.plugins.open_grid_jump() { operation::focus(Id::new(GRID_JUMP_ID)) } else { Task::none() }
             }
@@ -1339,6 +1370,8 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::FilterShortcut(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::ToggleActions(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("g") => Some(Message::GridJumpKey(id)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("a") => Some(Message::GridRecoveryKey(id, true)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("r") => Some(Message::GridRecoveryKey(id, false)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("t") => Some(Message::GridKey(id, GridControlKind::Reset)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key @ (Named::PageUp | Named::PageDown)), modifiers, repeat: false, .. }) if modifiers.is_empty() || (modifiers.shift() && !modifiers.alt() && !modifiers.control() && !modifiers.logo()) => {
             Some(Message::GridKey(id, match (key, modifiers.shift()) {
@@ -1361,6 +1394,15 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         }
         _ => None,
     }
+}
+
+// The native permission helper returns before the OS prompt completes.
+// A single bounded timer chain exists only after an explicit recovery action.
+fn grid_recovery_timer(until: Instant) -> Task<Message> {
+    background("oml-grid-recovery", || {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok(())
+    }, move |result| Message::GridRecoveryTick(until, result.is_ok()))
 }
 
 // Blocking filesystem and desktop-launch work runs on short-lived worker threads.

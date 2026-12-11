@@ -229,7 +229,7 @@ fn sample_grid() -> ListPresentation {
                 label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
                 tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None,
             }).collect(),
-            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }], split_preview: false, date_jump: None,
+            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }], split_preview: false, date_jump: None, recovery: None,
         }),
         ..Default::default()
     }
@@ -259,6 +259,33 @@ fn grid_date_jump_is_optional_and_validates_calendar_bounds() {
         list.grid.as_mut().unwrap().date_jump = Some(GridDateJump { year, month });
         assert!(list.validate(&results()).is_err());
     }
+}
+
+#[test]
+fn grid_recovery_is_optional_and_has_no_unvalidated_action_targets() {
+    use oml_plugin_sdk::presentation::GridRecovery;
+    let mut list = sample_grid();
+    assert!(!serde_json::to_string(&list).unwrap().contains("recovery"));
+    let grid = list.grid.as_mut().unwrap();
+    grid.split_preview = true;
+    grid.controls.clear();
+    grid.recovery = Some(GridRecovery { title: "Access required".into(), message: "Allow access to display events.".into(), result_id: Some("third".into()) });
+    assert!(list.validate(&results()).is_ok());
+    assert_eq!(serde_json::from_str::<ListPresentation>(&serde_json::to_string(&list).unwrap()).unwrap(), list);
+    for id in ["first", "unknown"] {
+        let mut invalid = list.clone();
+        invalid.grid.as_mut().unwrap().recovery.as_mut().unwrap().result_id = Some(id.into());
+        assert!(invalid.validate(&results()).is_err());
+    }
+    let mut invalid = list.clone();
+    invalid.grid.as_mut().unwrap().split_preview = false;
+    assert!(invalid.validate(&results()).is_err());
+    let mut invalid = list.clone();
+    invalid.grid.as_mut().unwrap().cells[1].markers.push([1, 2, 3]);
+    assert!(invalid.validate(&results()).is_err());
+    list.grid.as_mut().unwrap().recovery.as_mut().unwrap().result_id = None;
+    assert!(list.validate(&results()[..2]).is_ok());
+    assert!(list.validate(&results()).is_err());
 }
 
 #[test]
