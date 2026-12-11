@@ -1,6 +1,6 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
 use crate::actions::{Palette as ActionPalette, PaletteKind};
-use crate::semantic_icons::semantic_icon;
+use crate::semantic_icons::{chevron_down, semantic_icon};
 use crate::app::{Message, Notice, GRID_JUMP_ID, GRID_PREVIEW_SCROLL_ID, RICH_SCROLL_ID, SEARCH_ID};
 use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
@@ -246,7 +246,7 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
     let jump = state.date_jump();
     let title: Element<'a, Message> = if jump.is_some() {
         button(row![text(shorten(&summary.title, 24)).size(20).color(p.foreground),
-            text("⌄").size(17).color(p.muted)].spacing(6).align_y(Alignment::Center))
+            chevron_down(p.muted, 16)].spacing(8).align_y(Alignment::Center))
             .padding([3, 5]).style(move |_, status| p.result(false, status))
             .on_press(Message::GridJumpOpen(state.generation())).into()
     } else { text(shorten(&summary.title, 24)).size(20).color(p.foreground).into() };

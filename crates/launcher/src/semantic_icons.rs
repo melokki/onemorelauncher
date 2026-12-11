@@ -9,7 +9,14 @@ const SIDE: u32 = 48;
 const CACHE_LIMIT: usize = 64;
 type Segment = (f32, f32, f32, f32);
 type Ring = (f32, f32, f32);
-type Key = (Icon, [u8; 4]);
+// UI-only drawings stay private to the launcher; they are not SDK icons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawing {
+    Semantic(Icon),
+    ChevronDown,
+}
+
+type Key = (Drawing, [u8; 4]);
 type Cache = VecDeque<(Key, image::Handle)>;
 
 thread_local! {
@@ -40,8 +47,14 @@ fn segment_distance(x: f32, y: f32, (ax, ay, bx, by): Segment) -> f32 {
     (x - ax - t * dx).hypot(y - ay - t * dy)
 }
 
-fn raster(icon: Icon, rgba: [u8; 4]) -> Vec<u8> {
-    let (segments, rings) = geometry(icon);
+fn raster(drawing: Drawing, rgba: [u8; 4]) -> Vec<u8> {
+    let (segments, rings) = match drawing {
+        Drawing::Semantic(icon) => geometry(icon),
+        Drawing::ChevronDown => {
+            let segments: &[Segment] = &[(5., 8.5, 12., 15.5), (12., 15.5, 19., 8.5)];
+            (segments, &[][..])
+        }
+    };
     let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
     for y in 0..SIDE {
         for x in 0..SIDE {
@@ -57,9 +70,9 @@ fn raster(icon: Icon, rgba: [u8; 4]) -> Vec<u8> {
     pixels
 }
 
-fn handle(icon: Icon, color: Color) -> image::Handle {
+fn handle(drawing: Drawing, color: Color) -> image::Handle {
     let rgba = [color.r, color.g, color.b, color.a].map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
-    let key = (icon, rgba);
+    let key = (drawing, rgba);
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(index) = cache.iter().position(|(existing, _)| *existing == key)
@@ -68,7 +81,7 @@ fn handle(icon: Icon, color: Color) -> image::Handle {
             cache.push_back(entry);
             return handle;
         }
-        let handle = image::Handle::from_rgba(SIDE, SIDE, raster(icon, rgba));
+        let handle = image::Handle::from_rgba(SIDE, SIDE, raster(drawing, rgba));
         cache.push_back((key, handle.clone()));
         if cache.len() > CACHE_LIMIT { let _ = cache.pop_front(); }
         handle
@@ -76,7 +89,12 @@ fn handle(icon: Icon, color: Color) -> image::Handle {
 }
 
 pub fn semantic_icon<'a>(icon: Icon, color: Color, size: u32) -> Element<'a, Message> {
-    image(handle(icon, color)).width(size).height(size).into()
+    image(handle(Drawing::Semantic(icon), color)).width(size).height(size).into()
+}
+
+/// A down chevron with centred stroke bounds, independent of font baselines.
+pub fn chevron_down<'a>(color: Color, size: u32) -> Element<'a, Message> {
+    image(handle(Drawing::ChevronDown, color)).width(size).height(size).into()
 }
 
 #[cfg(test)]
@@ -87,7 +105,7 @@ mod tests {
     fn semantic_drawings_have_transparent_margins_and_tinted_strokes() {
         for icon in [Icon::Circle, Icon::CheckCircle, Icon::Clock, Icon::Calendar, Icon::People,
             Icon::Repeat, Icon::Video, Icon::Link, Icon::Copy, Icon::Info, Icon::Warning] {
-            let pixels = raster(icon, [12, 34, 56, 180]);
+            let pixels = raster(Drawing::Semantic(icon), [12, 34, 56, 180]);
             assert_eq!(pixels.len(), (SIDE * SIDE * 4) as usize);
             assert_eq!(pixels[3], 0);
             assert!(pixels.chunks_exact(4).any(|p| p[3] == 180));
@@ -96,8 +114,26 @@ mod tests {
     }
 
     #[test]
+    fn chevron_stroke_bounds_are_centred() {
+        let pixels = raster(Drawing::ChevronDown, [12, 34, 56, 255]);
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (SIDE, SIDE, 0, 0);
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] != 0 {
+                let (x, y) = (index as u32 % SIDE, index as u32 / SIDE);
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+        assert!(min_x > 0 && min_y > 0 && max_x < SIDE - 1 && max_y < SIDE - 1);
+        assert_eq!(min_x + max_x, SIDE - 1);
+        assert_eq!(min_y + max_y, SIDE - 1);
+    }
+
+    #[test]
     fn tint_cache_is_bounded_even_with_many_calendar_colours() {
-        for red in 0..100 { let _ = handle(Icon::Circle, Color::from_rgb8(red, 70, 90)); }
+        for red in 0..100 { let _ = handle(Drawing::Semantic(Icon::Circle), Color::from_rgb8(red, 70, 90)); }
         CACHE.with(|cache| assert!(cache.borrow().len() <= CACHE_LIMIT));
     }
 }
