@@ -177,3 +177,39 @@ an action target. No artwork or executable UI is involved.
 `ListPresentation.details` optionally associates up to eight labelled fields with each existing result ID. Field and optional `action_icons` are host-owned semantic glyphs; action icons must reference an existing action on the same result and no new action targets are created. Existing `preview` remains the fallback and is required for default detail activation.
 
 A manifest may opt in with `settings_mode: Some("settings")`. Manager only queries this mode on explicit user request for an enabled, approved package. The query has empty text, no context or filters, and limit one. Return `PresentedResults` with zero items and `presentation.settings_info` containing a bounded `status` string and optional `choices` (setting ID and value/label options). The metadata must not contain actions or ordinary presentation content. The manifest declares `dynamic_settings: ["field-id"]` for text fields that can receive dynamic choices. Manager checks every choice against the current declared text setting schema and never invokes the plugin's actions. No probing happens at discovery or startup. Older plugins omit both extensions.
+
+### Compact grid presentation (optional)
+
+`PresentedResults.presentation.grid` is an optional host-rendered alternative to
+list, status and settings presentations. It requires a summary title, no
+secondary summary, and no list groups, row decorations, filters or details.
+Existing peers omit `grid`; their wire format is unchanged. A source build
+constructing `ListPresentation` by listing every field must add `grid: None`
+(or use a default struct update). A host predating grid support cannot render
+this new metadata.
+
+The grid has 1–7 columns, up to 6 rows, row-major cells and either zero headings
+or one heading per column. A decorative cell has no `result_id`, markers or
+highlight; every selectable cell points to exactly one existing result with
+one primary action. Cells may have a semantic tone, a highlight and up to three
+sRGB marker colours. The result batch must be partitioned exactly between
+selectable cells and optional controls. Control roles (`previous`, `next`,
+`previous_large`, `next_large`, `reset`) are unique and refer to ordinary
+results with one action each; they are not keyboard-selected cells. Preferred
+selection, if supplied, must be a cell. The host chooses the first selectable
+cell otherwise. This metadata never supplies arbitrary widget code or effects.
+
+The launcher uses a compact fixed logical-pixel window, no search input, and
+arrow-key selection (horizontal across the row-major cells, vertical by column;
+skip decorative blanks, stop at the edge). Page Up/Down, Shift+Page Up/Down and T
+invoke the corresponding control if declared. Enter or a click invokes a cell
+via the existing generation and query/action lease checks. Page actions may
+return `ReplaceQuery` to load a different grid page while retaining the same
+explicit Session command. `ReplaceQuery` uses its replacement query rather
+than an extra refresh of the consumed result lease. No calendar computation is
+part of the renderer. Cross-mode navigation and a back stack are separate work.
+
+Use the development fixture's `grid-preview` command (fixture v0.1.3) to test
+this contract with 42 positions, coloured markers and synthetic pages. It
+requires no native calendar access. Activating a sample cell opens a synthetic
+list, with an explicit Back to grid result. See `just build-plugin-fixture`.

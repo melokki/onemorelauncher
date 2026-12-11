@@ -3,7 +3,7 @@ use crate::actions::{Palette, PaletteKind, Target};
 use crate::{history::HistoryStore, icons::IconCache, theme::LauncherTheme};
 use crate::{plugins::{self, PluginReply, PluginSearch}, view, window_layout};
 use oml_platform::ipc::{Incoming, PluginActivation};
-use oml_plugin_sdk::protocol::Outcome;
+use oml_plugin_sdk::{presentation::GridControlKind, protocol::Outcome};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{Id, operation};
@@ -66,6 +66,9 @@ pub enum Message {
     QueryChanged(String),
     MoveUp(window::Id),
     MoveDown(window::Id),
+    GridMove(window::Id, i32),
+    GridKey(window::Id, GridControlKind),
+    GridControl(u64, GridControlKind),
     Scroll(window::Id, mouse::ScrollDelta),
     RichScrolled(window::Id, u64, f32, f32),
     IconLoaded(PathBuf, Duration, Result<Option<IconPixels>, String>),
@@ -422,7 +425,7 @@ impl App {
 
     fn toggle_actions(&mut self) -> Task<Message> {
         if self.palette.take().is_some() { return operation::focus(Id::new(SEARCH_ID)); }
-        if self.launching.is_some() || self.plugins.busy || self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) { return Task::none(); }
+        if self.plugins.grid_view || self.launching.is_some() || self.plugins.busy || self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) { return Task::none(); }
         self.palette_token = self.palette_token.wrapping_add(1);
         self.palette = if self.plugins.active.is_some() {
             self.plugins.reply.as_ref().and_then(|reply| reply.items.get(self.plugins.selected))
@@ -500,6 +503,7 @@ impl App {
 
     fn move_selection(&mut self, delta: i32) -> Task<Message> {
         if let Some(palette) = &mut self.palette { palette.move_selection(delta); }
+        else if self.plugins.grid_view { self.plugins.move_grid_selection(false, delta); }
         else if self.plugins.active.is_some() {
             self.plugins.move_selection(delta);
             if !self.plugins.busy && let Some(target) = self.selected_reveal_offset() {
@@ -537,7 +541,7 @@ impl App {
 
     fn rich_list(&self) -> Option<&oml_plugin_sdk::presentation::ListPresentation> {
         self.plugins.reply.as_ref().and_then(|reply| {
-            reply.list.as_ref().filter(|list| list.status.is_none() && !reply.items.is_empty())
+            reply.list.as_ref().filter(|list| list.grid.is_none() && list.status.is_none() && !reply.items.is_empty())
         })
     }
 
@@ -574,7 +578,7 @@ impl App {
         }
         let had_list = self.rich_list().is_some();
         let had_replacing_palette = self.palette.is_some() && self.palette_overlay().is_none();
-        let had_search = self.plugins.rich_view && !self.plugins.reply.as_ref().is_some_and(|reply|
+        let had_search = self.plugins.rich_view && !self.plugins.grid_view && !self.plugins.reply.as_ref().is_some_and(|reply|
             reply.list.as_ref().is_some_and(|list| list.status.is_some()));
         let accepted_reply = matches!(&message, Message::PluginResults(generation, Ok(_)) if *generation == self.plugins.generation());
         let task = self.update_inner(message);
@@ -599,7 +603,7 @@ impl App {
                 self.rich_viewport.restore_pending = true;
             }
         }
-        if accepted_reply && !had_search && self.palette.is_none() && self.plugins.rich_view
+        if accepted_reply && !had_search && self.palette.is_none() && self.plugins.rich_view && !self.plugins.grid_view
             && self.plugins.reply.as_ref().is_some_and(|reply| reply.list.as_ref().is_some_and(|list| list.status.is_none()))
             && matches!(self.window, WindowState::Visible(_)) {
             focus = operation::focus(Id::new(SEARCH_ID));
@@ -613,9 +617,12 @@ impl App {
         let WindowState::Visible(id) = self.window else { return Task::none(); };
         if !self.wants_window || self.resize_pending { return Task::none(); }
         let rich = self.plugins.active.is_some() && self.plugins.rich_view;
-        let width = if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
+        let width = if self.plugins.grid_view { window_layout::GRID_WIDTH } else if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
         let height = if let Some(palette) = self.palette.as_ref().filter(|_| self.palette_overlay().is_none()) {
             if palette.kind == PaletteKind::Details { window_layout::RICH_HEIGHT } else { window_layout::actions(palette.choices.len(), palette.preview.is_some()) }
+        } else if self.plugins.grid_view {
+            if self.plugins.busy { return Task::none(); }
+            window_layout::GRID_HEIGHT
         } else if rich {
             if self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) {
                 window_layout::STATUS_HEIGHT
@@ -988,7 +995,7 @@ impl App {
                 self.reconcile()
             }
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
-            Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => {
+            Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() && !self.plugins.grid_view => {
                 #[cfg(feature = "dev-tools")]
                 { self.query_started = Some(Instant::now()); }
                 let start = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
@@ -1093,7 +1100,10 @@ impl App {
             }
             Message::PluginInvokeRow(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => self.activate_plugin(Some((generation, id))),
             Message::PluginInvoked(generation, result) => {
-                let (current, task) = self.plugins.action_finished(generation, result.is_ok(), &self.paths);
+                // Navigation supplies its own next query; do not race it with a
+                // redundant refresh of the just-consumed lease.
+                let refresh = !matches!(&result, Ok(Outcome::ReplaceQuery(_) | Outcome::Navigate { .. }));
+                let (current, task) = self.plugins.action_finished(generation, result.is_ok(), refresh, &self.paths);
                 if !current || !matches!(self.window, WindowState::Visible(_)) { return task; }
                 let effect = match result {
                     Ok(Outcome::CopyText(text)) => {
@@ -1148,6 +1158,16 @@ impl App {
             Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
             Message::MoveUp(id) if self.is_visible(id) => self.move_selection(-1),
             Message::MoveDown(id) if self.is_visible(id) => self.move_selection(1),
+            Message::GridMove(id, direction) if self.is_visible(id) && self.palette.is_none() => {
+                self.plugins.move_grid_selection(true, direction);
+                Task::none()
+            }
+            Message::GridKey(id, kind) if self.is_visible(id) && self.palette.is_none() => {
+                self.plugins.invoke_grid_control(self.plugins.generation(), kind)
+            }
+            Message::GridControl(generation, kind) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => {
+                self.plugins.invoke_grid_control(generation, kind)
+            }
             Message::RichScrolled(id, generation, offset, height) if self.is_visible(id)
                 && generation == self.plugins.generation() && self.palette.is_none()
                 && self.rich_list().is_some()
@@ -1262,8 +1282,19 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Message::Scroll(id, delta)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::FilterShortcut(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::ToggleActions(id)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("t") => Some(Message::GridKey(id, GridControlKind::Reset)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key @ (Named::PageUp | Named::PageDown)), modifiers, repeat: false, .. }) if modifiers.is_empty() || (modifiers.shift() && !modifiers.alt() && !modifiers.control() && !modifiers.logo()) => {
+            Some(Message::GridKey(id, match (key, modifiers.shift()) {
+                (Named::PageUp, false) => GridControlKind::Previous,
+                (Named::PageUp, true) => GridControlKind::PreviousLarge,
+                (Named::PageDown, false) => GridControlKind::Next,
+                _ => GridControlKind::NextLarge,
+            }))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, repeat, .. }) if modifiers.is_empty() => {
             match key {
+                Named::ArrowLeft => Some(Message::GridMove(id, -1)),
+                Named::ArrowRight => Some(Message::GridMove(id, 1)),
                 Named::ArrowUp => Some(Message::MoveUp(id)),
                 Named::ArrowDown => Some(Message::MoveDown(id)),
                 Named::Enter if !repeat => Some(Message::Activate(id)),

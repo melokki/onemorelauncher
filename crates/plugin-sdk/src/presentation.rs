@@ -31,6 +31,87 @@ pub struct ListPresentation {
     /// Read-only metadata returned by an explicit settings-mode query.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_info: Option<SettingsInfo>,
+    /// A compact, non-searchable grid of existing result targets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridPresentation>,
+}
+
+/// Row-major grid; empty cells are decorative and never selectable. All
+/// controls and selectable cells reference the already validated result batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridPresentation {
+    pub columns: u8,
+    pub headings: Vec<String>,
+    pub cells: Vec<GridCell>,
+    #[serde(default)]
+    pub controls: Vec<GridControl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridCell {
+    pub label: String,
+    pub result_id: Option<String>,
+    #[serde(default)]
+    pub tone: Tone,
+    #[serde(default)]
+    pub highlighted: bool,
+    #[serde(default)]
+    pub markers: Vec<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridControlKind { Previous, Next, PreviousLarge, NextLarge, Reset }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridControl {
+    pub kind: GridControlKind,
+    pub result_id: String,
+}
+
+impl GridPresentation {
+    fn validate(&self, items: &[SearchResult], preferred: Option<&str>) -> Result<(), &'static str> {
+        let columns = usize::from(self.columns);
+        if !(1..=7).contains(&columns) || self.cells.is_empty()
+            || self.cells.len() > columns * 6 || !self.cells.len().is_multiple_of(columns)
+            || (!self.headings.is_empty() && self.headings.len() != columns)
+            || self.headings.iter().any(|label| !text(label, 12)) || self.controls.len() > 5 {
+            return Err("invalid grid geometry");
+        }
+        let mut targets = HashSet::new();
+        let mut selected = false;
+        let mut selectable = false;
+        for cell in &self.cells {
+            if cell.label.len() > 24 || cell.label.chars().any(char::is_control) || cell.markers.len() > 3 {
+                return Err("invalid grid cell");
+            }
+            if let Some(id) = &cell.result_id {
+                if !text(&cell.label, 24) || !targets.insert(id.as_str())
+                    || !items.iter().any(|item| item.id == *id && item.actions.len() == 1) {
+                    return Err("invalid grid cell target");
+                }
+                selectable = true;
+                selected |= preferred == Some(id.as_str());
+            } else if cell.highlighted || !cell.markers.is_empty() {
+                return Err("decorative grid cell cannot carry state");
+            }
+        }
+        if !selectable || (preferred.is_some() && !selected) {
+            return Err("invalid grid selection");
+        }
+        let mut roles = HashSet::new();
+        for control in &self.controls {
+            if !roles.insert(control.kind) || !targets.insert(control.result_id.as_str())
+                || !items.iter().any(|item| item.id == control.result_id && item.actions.len() == 1 && text(&item.title, 64)) {
+                return Err("invalid grid control");
+            }
+        }
+        if targets.len() != items.len() { return Err("grid must cover every result"); }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +283,15 @@ impl ListPresentation {
                 || summary.secondary.as_ref().is_some_and(|item| !text(&item.label, 128) || !text(&item.value, 512) || !optional_text(item.detail.as_deref(), 128)))
         {
             return Err("invalid presentation summary");
+        }
+        if let Some(grid) = &self.grid {
+            if self.summary.as_ref().is_none_or(|summary| summary.secondary.is_some())
+                || self.status.is_some() || self.settings_info.is_some() || self.search_placeholder.is_some()
+                || !self.groups.is_empty() || !self.rows.is_empty() || !self.filters.is_empty()
+                || !self.details.is_empty() || !self.details_on_activate.is_empty() {
+                return Err("grid cannot be combined with list or status metadata");
+            }
+            grid.validate(items, self.preferred_result.as_deref())?;
         }
         if self.status.is_some()
             && (self.summary.as_ref().is_none_or(|summary| summary.subtitle.is_none() || summary.secondary.is_some())

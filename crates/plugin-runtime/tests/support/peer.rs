@@ -2,7 +2,7 @@
 use oml_plugin_sdk::{
     PROTOCOL_VERSION,
     framing::{read_frame, write_frame},
-    presentation::{Accessory, Filter, FilterOption, Group, Icon, ListPresentation, RowPresentation, Summary, SummaryItem, Tone},
+    presentation::{Accessory, Filter, FilterOption, GridCell, GridControl, GridControlKind, GridPresentation, Group, Icon, ListPresentation, RowPresentation, Summary, SummaryItem, Tone},
     protocol::{Action, Outcome, Query, Request, RequestMessage, Response, ResponseMessage, SearchResult},
 };
 use std::{io::{self, Write}, time::Duration};
@@ -44,6 +44,7 @@ fn main() -> io::Result<()> {
                 }];
                 match query.mode.as_deref() {
                     Some("agenda-preview") => agenda_preview(&query),
+                    Some("grid-preview") => grid_preview(&query),
                     Some("rich" | "invalid-rich") => ResponseMessage::PresentedResults {
                         items,
                         presentation: ListPresentation {
@@ -55,7 +56,7 @@ fn main() -> io::Result<()> {
                     _ => ResponseMessage::Results { items },
                 }
             }
-            RequestMessage::Invoke(invocation) => ResponseMessage::Invoked { outcome: if invocation.action_id == "done" { Outcome::Done } else { Outcome::CopyText("fixture answer".into()) } },
+            RequestMessage::Invoke(invocation) => ResponseMessage::Invoked { outcome: if let Some(page) = invocation.action_id.strip_prefix("grid-page-") { Outcome::ReplaceQuery(page.to_owned()) } else if let Some(day) = invocation.action_id.strip_prefix("grid-day-") { Outcome::ReplaceQuery(format!("day-{day}")) } else if invocation.action_id == "done" { Outcome::Done } else { Outcome::CopyText("fixture answer".into()) } },
             RequestMessage::Shutdown => {
                 write_frame(&mut output, &Response { id: request.id, message: ResponseMessage::Ack })?;
                 return Ok(());
@@ -114,4 +115,52 @@ fn agenda_preview(query: &Query) -> ResponseMessage {
             actions: vec![Action { id: "copy".into(), label: "Copy sample".into() }, Action { id: "done".into(), label: "Finish without copying".into() }] });
     }
     ResponseMessage::PresentedResults { items, presentation: list }
+}
+
+// A deliberately synthetic grid, no calendar APIs. Three pages exercise the
+// compact view, all 42 positions, decorative blanks, markers and paging.
+fn grid_preview(query: &Query) -> ResponseMessage {
+    if let Some((page, day)) = query.text.strip_prefix("day-").and_then(|value| value.split_once('-'))
+        && let (Ok(page), Ok(day)) = (page.parse::<u8>(), day.parse::<u8>())
+        && page <= 2 && (1..=31).contains(&day) {
+        return ResponseMessage::PresentedResults {
+            items: vec![SearchResult { id: "back-grid".into(), title: "Back to grid".into(), subtitle: None,
+                preview: None, actions: vec![Action { id: format!("grid-page-{page}"), label: "Back to grid".into() }] }],
+            presentation: ListPresentation { summary: Some(Summary { title: format!("Sample day {day}"),
+                subtitle: Some("Fictional list view · no calendar access".into()), secondary: None }), ..Default::default() },
+        };
+    }
+    let page = query.text.parse::<u8>().unwrap_or(1).min(2);
+    if query.limit < 36 { return ResponseMessage::Results { items: Vec::new() }; }
+    let mut items = Vec::new();
+    let cells = (0..42).map(|index| {
+        let day = index - i32::from(page) - 1;
+        let result_id = (1..=31).contains(&day).then(|| format!("cell-{day}"));
+        if let Some(id) = &result_id {
+            items.push(SearchResult { id: id.clone(), title: format!("Sample {day}"), subtitle: None,
+                preview: None, actions: vec![Action { id: format!("grid-day-{page}-{day}"), label: "Open sample".into() }] });
+        }
+        GridCell { label: result_id.as_ref().map_or_else(String::new, |_| day.to_string()),
+            tone: if index % 7 >= 5 { Tone::Muted } else { Tone::Normal }, highlighted: day == 11 && page == 1,
+            markers: if result_id.is_some() && day % 3 == 0 { vec![[230, 145, 85], [100, 160, 220]] } else { Vec::new() }, result_id }
+    }).collect();
+    let mut controls = Vec::new();
+    for (kind, id, label, target) in [
+        (GridControlKind::Previous, "previous", "Previous page", page.saturating_sub(1)),
+        (GridControlKind::Next, "next", "Next page", (page + 1).min(2)),
+        (GridControlKind::PreviousLarge, "previous-large", "First page", 0),
+        (GridControlKind::NextLarge, "next-large", "Last page", 2),
+        (GridControlKind::Reset, "reset", "Reset", 1),
+    ] {
+        let id = format!("nav-{id}");
+        items.push(SearchResult { id: id.clone(), title: label.into(), subtitle: None, preview: None,
+            actions: vec![Action { id: format!("grid-page-{target}"), label: label.into() }] });
+        controls.push(GridControl { kind, result_id: id });
+    }
+    ResponseMessage::PresentedResults { items, presentation: ListPresentation {
+        summary: Some(Summary { title: format!("Sample page {}", page + 1), subtitle: Some("Fictional grid · PgUp / PgDn".into()), secondary: None }),
+        preferred_result: Some("cell-11".into()),
+        grid: Some(GridPresentation { columns: 7, headings: ["M", "T", "W", "T", "F", "S", "S"].into_iter().map(str::to_owned).collect(), cells, controls }),
+        ..Default::default()
+    } }
 }

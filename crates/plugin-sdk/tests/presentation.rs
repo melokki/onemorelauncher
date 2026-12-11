@@ -27,6 +27,7 @@ fn presentation() -> ListPresentation {
         details_on_activate: Vec::new(),
         details: Vec::new(),
         settings_info: None,
+        grid: None,
         filters: vec![Filter { id: "source".into(), label: "Source".into(), selected: "all".into(), options: vec![FilterOption { id: "all".into(), label: "All sources".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
     }
 }
@@ -213,4 +214,60 @@ fn settings_metadata_is_bounded_actionless_and_has_unique_values() {
     assert!(list.validate(&results()).is_err());
     list.settings_info.as_mut().unwrap().choices[0].options[1].value.clear();
     assert!(list.validate(&[]).is_err());
+}
+
+fn sample_grid() -> ListPresentation {
+    use oml_plugin_sdk::presentation::{GridCell, GridControl, GridControlKind, GridPresentation};
+    ListPresentation {
+        summary: Some(Summary { title: "Sample grid".into(), subtitle: None, secondary: None }),
+        preferred_result: Some("second".into()),
+        grid: Some(GridPresentation {
+            columns: 3,
+            headings: vec!["A".into(), "B".into(), "C".into()],
+            cells: [None, Some("first"), Some("second")].into_iter().map(|id| GridCell {
+                label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
+                tone: Tone::Normal, highlighted: false, markers: Vec::new(),
+            }).collect(),
+            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }],
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn compact_grid_round_trip_preserves_existing_action_targets() {
+    let list = sample_grid();
+    assert!(list.validate(&results()).is_ok());
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
+    assert!(!serde_json::to_string(&ListPresentation::default()).unwrap().contains("\"grid\""));
+}
+
+#[test]
+fn grid_rejects_bad_geometry_duplicate_targets_and_control_selection() {
+    let items = results();
+    let mut list = sample_grid();
+    list.grid.as_mut().unwrap().columns = 0;
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.grid.as_mut().unwrap().cells[2].result_id = Some("first".into());
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.grid.as_mut().unwrap().controls[0].result_id = "unknown".into();
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.preferred_result = Some("third".into());
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.grid.as_mut().unwrap().cells[1].markers = vec![[0, 0, 0]; 4];
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.search_placeholder = Some("Incompatible search".into());
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.grid.as_mut().unwrap().controls.clear();
+    assert!(list.validate(&items).is_err());
+    let mut list = sample_grid();
+    list.grid.as_mut().unwrap().cells[0].highlighted = true;
+    assert!(list.validate(&items).is_err());
 }

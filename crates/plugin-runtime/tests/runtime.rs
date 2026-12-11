@@ -227,3 +227,28 @@ fn session_process_survives_empty_results_and_successful_actions() {
     assert_eq!(session.pid(), Some(pid));
     session.shutdown().unwrap();
 }
+
+#[test]
+fn grid_paging_uses_the_current_result_lease_and_reuses_the_peer() {
+    let fixture = Fixture::new("normal", "Session", "");
+    let mut session = fixture.start(vec![], NORMAL);
+    let cancel = Cancellation::default();
+    let pid = session.pid();
+    let request = |text| Query { mode: Some("grid-preview".into()), limit: 64, ..query(text) };
+    let first = session.query(request(""), &cancel).unwrap();
+    assert_eq!(first.items.len(), 36);
+    assert_eq!(first.presentation.as_ref().unwrap().grid.as_ref().unwrap().cells.len(), 42);
+    let action = Invocation { query_id: first.query_id, result_id: "nav-next".into(), action_id: "grid-page-2".into() };
+    assert_eq!(session.invoke(action.clone(), &cancel).unwrap(), Outcome::ReplaceQuery("2".into()));
+    assert!(session.invoke(action, &cancel).is_err());
+    let next = session.query(request("2"), &cancel).unwrap();
+    assert_eq!(next.presentation.unwrap().summary.unwrap().title, "Sample page 3");
+    let day = Invocation { query_id: next.query_id, result_id: "cell-11".into(), action_id: "grid-day-2-11".into() };
+    assert_eq!(session.invoke(day, &cancel).unwrap(), Outcome::ReplaceQuery("day-2-11".into()));
+    let list = session.query(request("day-2-11"), &cancel).unwrap();
+    assert!(list.presentation.as_ref().unwrap().grid.is_none());
+    let back = Invocation { query_id: list.query_id, result_id: "back-grid".into(), action_id: "grid-page-2".into() };
+    assert_eq!(session.invoke(back, &cancel).unwrap(), Outcome::ReplaceQuery("2".into()));
+    assert!(session.query(request("2"), &cancel).unwrap().presentation.unwrap().grid.is_some());
+    assert_eq!(session.pid(), pid);
+}

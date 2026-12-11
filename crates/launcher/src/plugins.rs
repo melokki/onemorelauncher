@@ -295,6 +295,7 @@ pub struct PluginSearch {
     pub notice: Option<Notice>,
     pub busy: bool,
     pub rich_view: bool,
+    pub grid_view: bool,
     pub search_placeholder: Option<String>,
     // Layout-only metadata, never a source of actionable filter targets.
     pub header_filter: Option<Filter>,
@@ -326,6 +327,7 @@ impl PluginSearch {
         self.reply = None;
         self.presentation = None;
         self.rich_view = false;
+        self.grid_view = false;
         self.search_placeholder = None;
         self.header_filter = None;
         self.pending = false;
@@ -341,6 +343,7 @@ impl PluginSearch {
         let same_view = self.active.as_ref().is_some_and(|active|
             active.plugin == value.plugin && active.command == value.command && active.mode == value.mode);
         let rich_view = same_view && self.rich_view;
+        let grid_view = same_view && self.grid_view;
         let placeholder = if same_view { self.search_placeholder.take() } else { None };
         let header_filter = if same_view { self.header_filter.take() } else { None };
         let keep_worker = trigger == Trigger::Explicit && self.trigger == Trigger::Explicit
@@ -359,6 +362,7 @@ impl PluginSearch {
         }
         self.presentation = cached;
         self.rich_view = rich_view;
+        self.grid_view = grid_view;
         self.search_placeholder = placeholder;
         self.header_filter = header_filter;
         self.active = Some(value);
@@ -405,6 +409,7 @@ impl PluginSearch {
             match result {
                 Ok(reply) => {
                     self.rich_view = reply.list.is_some();
+                    self.grid_view = reply.list.as_ref().is_some_and(|list| list.grid.is_some());
                     self.search_placeholder = reply.list.as_ref().and_then(|list| list.search_placeholder.clone());
                     self.header_filter = reply.list.as_ref().and_then(|list| {
                         (list.filters.len() == 1).then(|| list.filters[0].clone())
@@ -417,6 +422,13 @@ impl PluginSearch {
                     self.selected = preferred.as_deref().and_then(|id| reply.items.iter().position(|item| item.id == id))
                         .or_else(|| reply.list.as_ref().and_then(|list| list.preferred_result.as_deref())
                             .and_then(|id| reply.items.iter().position(|item| item.id == id))).unwrap_or(0);
+                    if let Some(grid) = reply.list.as_ref().and_then(|list| list.grid.as_ref())
+                        && ((preferred.is_none() && reply.list.as_ref().is_some_and(|list| list.preferred_result.is_none()))
+                            || !grid.cells.iter().filter_map(|cell| cell.result_id.as_deref())
+                                .any(|id| reply.items.get(self.selected).is_some_and(|item| item.id == id))) {
+                        self.selected = grid.cells.iter().filter_map(|cell| cell.result_id.as_ref())
+                            .find_map(|id| reply.items.iter().position(|item| &item.id == id)).unwrap_or(0);
+                    }
                     self.presentation = Some(reply.presentation.clone());
                     self.reply = Some(reply);
                 },
@@ -442,6 +454,22 @@ impl PluginSearch {
         if filter.selected == option || !filter.options.iter().any(|entry| entry.id == option) { return Task::none(); }
         self.filters.insert(id.to_owned(), option.to_owned());
         self.set(active, Trigger::Explicit, paths)
+    }
+    pub fn move_grid_selection(&mut self, horizontal: bool, direction: i32) {
+        if self.busy || !self.grid_view { return; }
+        let Some(reply) = &self.reply else { return; };
+        let Some(grid) = reply.list.as_ref().and_then(|list| list.grid.as_ref()) else { return; };
+        let Some(id) = reply.items.get(self.selected).map(|item| item.id.as_str()) else { return; };
+        if let Some(next) = grid_neighbor(grid, id, horizontal, direction)
+            && let Some(index) = reply.items.iter().position(|item| item.id == next) {
+            self.selected = index;
+        }
+    }
+    pub fn invoke_grid_control(&mut self, generation: u64, kind: oml_plugin_sdk::presentation::GridControlKind) -> Task<Message> {
+        if self.busy || generation != self.generation { return Task::none(); }
+        let target = self.reply.as_ref().and_then(|reply| reply.list.as_ref()).and_then(|list| list.grid.as_ref())
+            .and_then(|grid| grid.controls.iter().find(|control| control.kind == kind)).map(|control| control.result_id.clone());
+        target.map_or_else(Task::none, |id| self.invoke(Some((generation, id))))
     }
     pub fn move_selection(&mut self, delta: i32) {
         if self.busy { return; }
@@ -479,7 +507,7 @@ impl PluginSearch {
         if sent.is_err() { return Task::done(Message::PluginInvoked(generation, Err("Plugin session ended".into()))); }
         Task::perform(async move { receive.await.unwrap_or_else(|_| Err("Plugin action worker stopped".into())) }, move |result| Message::PluginInvoked(generation, result))
     }
-    pub fn action_finished(&mut self, generation: u64, succeeded: bool, paths: &Paths) -> (bool, Task<Message>) {
+    pub fn action_finished(&mut self, generation: u64, succeeded: bool, refresh: bool, paths: &Paths) -> (bool, Task<Message>) {
         self.busy = false;
         let current = generation == self.generation && self.active.is_some();
         if !succeeded || !self.reusable {
@@ -488,7 +516,7 @@ impl PluginSearch {
         }
         // A successful invocation consumes the old runtime lease. Refresh the
         // same foreground session before enabling any further actions.
-        if current && succeeded && self.reusable && self.reply.is_some() {
+        if current && succeeded && refresh && self.reusable && self.reply.is_some() {
             self.restore_selection = self.reply.as_ref().and_then(|reply| reply.items.get(self.selected)).map(|item| item.id.clone());
             self.generation = self.generation.wrapping_add(1);
             self.pending = true;
@@ -506,9 +534,59 @@ impl PluginSearch {
     }
 }
 
+// Position is a cell index, not an item index: decorative cells and header
+// controls never receive keyboard selection.
+fn grid_neighbor<'a>(grid: &'a oml_plugin_sdk::presentation::GridPresentation, id: &str, horizontal: bool, direction: i32) -> Option<&'a str> {
+    let mut index = grid.cells.iter().position(|cell| cell.result_id.as_deref() == Some(id))?;
+    let stride = if horizontal { 1 } else { isize::from(grid.columns) };
+    let step = stride * direction.signum() as isize;
+    if step == 0 { return None; }
+    loop {
+        index = index.checked_add_signed(step)?;
+        let cell = grid.cells.get(index)?;
+        if let Some(id) = &cell.result_id { return Some(id); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_navigation_skips_decorative_cells_and_never_selects_controls() {
+        use oml_plugin_sdk::presentation::{GridCell, GridPresentation, Tone};
+        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(),
+            cells: [None, Some("a"), Some("b"), Some("c"), None, Some("d"), Some("e"), Some("f"), Some("g")]
+                .into_iter().map(|id| GridCell { label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
+                    tone: Tone::Normal, highlighted: false, markers: Vec::new() }).collect() };
+        assert_eq!(grid_neighbor(&grid, "a", true, -1), None);
+        assert_eq!(grid_neighbor(&grid, "a", true, 1), Some("b"));
+        assert_eq!(grid_neighbor(&grid, "b", true, 1), Some("c"));
+        assert_eq!(grid_neighbor(&grid, "a", false, 1), Some("f"));
+        assert_eq!(grid_neighbor(&grid, "d", false, -1), Some("b"));
+        assert_eq!(grid_neighbor(&grid, "g", false, 1), None);
+        assert_eq!(grid_neighbor(&grid, "control", true, 1), None);
+    }
+
+    #[test]
+    fn navigation_replaces_query_without_refreshing_consumed_lease_first() {
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let value = command_activation();
+        let mut state = PluginSearch { active: Some(value.clone()), busy: true, reusable: true,
+            worker_control: Some(control.clone()), reply: Some(empty_reply(&control, true)), ..Default::default() };
+        let generation = state.generation();
+        let (current, _) = state.action_finished(generation, true, false, &paths);
+        assert!(current && !state.busy && state.reusable);
+        assert!(inbox.try_recv().is_err());
+        let mut next = value;
+        next.query = "next".into();
+        let _ = state.set(next.clone(), Trigger::Explicit, &paths);
+        let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected replacement query"); };
+        assert_eq!(request.value, next);
+        assert_ne!(generation, state.generation());
+        state.clear();
+    }
+
     #[test]
     fn clearing_search_signals_worker_even_when_reply_sender_survives() {
         let (control, inbox) = mpsc::sync_channel(1);
@@ -653,7 +731,7 @@ mod tests {
         let original = state.generation();
         value.query = "next".into();
         let _ = state.set(value.clone(), Trigger::Explicit, &paths);
-        let (current, _) = state.action_finished(original, true, &paths);
+        let (current, _) = state.action_finished(original, true, true, &paths);
         assert!(!current && state.reusable && state.busy);
         let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected latest query"); };
         assert_eq!(request.value, value);
@@ -680,7 +758,7 @@ mod tests {
         assert!(state.busy && state.retained_list());
         let _ = state.invoke(None);
         assert!(inbox.try_recv().is_err());
-        let (current, _) = state.action_finished(generation, true, &paths);
+        let (current, _) = state.action_finished(generation, true, true, &paths);
         assert!(current && state.busy && state.retained_list());
         assert_ne!(generation, state.generation());
         let WorkerRequest::Query(_) = inbox.try_recv().unwrap() else { panic!("expected fresh lease"); };

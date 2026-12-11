@@ -7,7 +7,7 @@ use iced::widget::{Column, Id, button, column, container, image, rich_text, row,
 use iced::{Alignment, Border, Color, Element, Length};
 use oml_core::{Search, VISIBLE_RESULTS, highlighted_name};
 use oml_platform::Command;
-use oml_plugin_sdk::presentation::{Icon, ListPresentation, StatusKind, Tone};
+use oml_plugin_sdk::presentation::{GridControlKind, Icon, ListPresentation, StatusKind, Tone};
 use oml_design_system::{Palette, keycap};
 
 pub fn launcher<'a>(search: &'a Search, icons: &'a IconCache, theme: &'a LauncherTheme, scanning: bool, launching: bool, notice: Option<&'a Notice>, id: iced::window::Id) -> Element<'a, Message> {
@@ -106,6 +106,7 @@ pub fn opening_command(theme: &LauncherTheme, id: iced::window::Id) -> Element<'
 
 pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>, overlay: Option<&'a ActionPalette>) -> Element<'a, Message> {
     let p = theme.palette;
+    if state.grid_view { return presented_grid(state, p, id); }
     if state.rich_view {
         let base = presented_search(query, state, p, id, overlay.map(|menu| menu.kind));
         // Always retain the same base widget tree, even when the popup closes.
@@ -216,6 +217,86 @@ fn leading_label<'a>(value: &str, color: Color, muted: Color) -> Element<'a, Mes
     } else {
         text(shorten(value, 22)).size(12).line_height(iced::Pixels(16.0)).color(color).into()
     }
+}
+
+/// Compact host-rendered grid. Cell labels and markers are presentation only;
+/// both mouse and keyboard invoke the same validated result lease.
+fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id) -> Element<'a, Message> {
+    let Some((reply, list, grid)) = state.reply.as_ref().and_then(|reply| {
+        let list = reply.list.as_ref()?;
+        Some((reply, list, list.grid.as_ref()?))
+    }) else {
+        let body = if let Some(notice) = &state.notice {
+            status("Extension error", shorten(notice.text(), 180), notice.is_error(), p)
+        } else { status("Working…", "Waiting for the extension.", false, p) };
+        return panel(column![body, container(text("")).height(Length::Fill),
+            button(hint("esc", "Dismiss", p)).style(move |_, status| p.result(false, status)).on_press(Message::Escape(id))], p);
+    };
+    let summary = list.summary.as_ref().expect("validated grid summary");
+    let control = |kind, glyph: &'static str| -> Option<Element<'a, Message>> {
+        let entry = grid.controls.iter().find(|entry| entry.kind == kind)?;
+        let item = reply.items.iter().find(|item| item.id == entry.result_id)?;
+        let label = if glyph.is_empty() { shorten(&item.title, 10) } else { glyph.to_owned() };
+        Some(button(container(text(label).size(14).color(p.foreground)).width(Length::Fill).height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center))
+            .width(if glyph.is_empty() { Length::Fixed(84.0) } else { Length::Fixed(28.0) }).height(28).padding([2, 6])
+            .style(move |_, status| p.filter_control(status))
+            .on_press_maybe((!state.busy).then_some(Message::GridControl(state.generation(), kind))).into())
+    };
+    let mut header = row![text(shorten(&summary.title, 24)).size(20).color(p.foreground).width(Length::Fill)]
+        .spacing(4).align_y(Alignment::Center);
+    for (kind, glyph) in [(GridControlKind::PreviousLarge, "«"), (GridControlKind::Previous, "‹"),
+        (GridControlKind::Next, "›"), (GridControlKind::NextLarge, "»")] {
+        if let Some(button) = control(kind, glyph) { header = header.push(button); }
+    }
+    let mut body = Column::new().spacing(3).width(Length::Fill);
+    if !grid.headings.is_empty() {
+        let mut headings = iced::widget::Row::new().spacing(3).width(Length::Fill);
+        for label in &grid.headings {
+            headings = headings.push(container(text(shorten(label, 6)).size(12).color(p.muted))
+                .width(Length::Fill).height(20).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center));
+        }
+        body = body.push(headings);
+    }
+    let selected_id = reply.items.get(state.selected).map(|item| item.id.as_str());
+    for cells in grid.cells.chunks(usize::from(grid.columns)) {
+        let mut lane = iced::widget::Row::new().spacing(3).width(Length::Fill);
+        for cell in cells {
+            let selected = cell.result_id.as_deref().is_some_and(|id| Some(id) == selected_id);
+            let color = if cell.highlighted { p.accent_bright } else { tone_color(cell.tone, selected, p) };
+            let mut markers = iced::widget::Row::new().spacing(3).align_y(Alignment::Center);
+            for rgb in &cell.markers {
+                let color = p.identity_marker(Some(*rgb), selected, cell.tone == Tone::Muted);
+                markers = markers.push(container(text("")).width(4).height(4).style(move |_| container::Style::default()
+                    .background(color).border(Border { radius: 2.0.into(), ..Border::default() })));
+            }
+            let label = column![text(shorten(&cell.label, 8)).size(16).color(color),
+                container(markers).height(6).align_y(iced::alignment::Vertical::Center)]
+                .spacing(2).align_x(Alignment::Center);
+            let content = container(label).width(Length::Fill).height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center);
+            let cell_view: Element<'a, Message> = if let Some(result_id) = &cell.result_id {
+                button(content).width(Length::Fill).height(42).padding(2)
+                    .style(move |_, status| {
+                        let mut style = p.result(selected, status);
+                        if cell.highlighted { style.border.color = p.accent; style.border.width = 1.0; }
+                        style
+                    }).on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), result_id.clone()))).into()
+            } else { container(content).width(Length::Fill).height(42).into() };
+            lane = lane.push(cell_view);
+        }
+        body = body.push(lane);
+    }
+    let context = state.notice.as_ref().map(|notice| notice.text()).or(summary.subtitle.as_deref()).unwrap_or("");
+    let mut detail = row![text(shorten(context, 42)).size(12).color(p.muted).width(Length::Fill)].spacing(4).align_y(Alignment::Center);
+    if let Some(button) = control(GridControlKind::Reset, "") { detail = detail.push(button); }
+    let primary = reply.items.get(state.selected).and_then(|item| item.actions.first()).map_or("Open", |action| action.label.as_str());
+    let footer = row![text("»").size(18).color(p.accent_bright), hint("left+right+up+down", "Move", p),
+        container(text("")).width(Length::Fill), hint("enter", &shorten(primary, 14), p),
+        button(hint("esc", "Dismiss", p)).padding(2).style(move |_, status| p.result(false, status)).on_press(Message::Escape(id))]
+        .spacing(6).align_y(Alignment::Center);
+    panel(column![header, body, detail, container(text("")).height(Length::Fill),
+        container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
 fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id, menu_kind: Option<PaletteKind>) -> Element<'a, Message> {

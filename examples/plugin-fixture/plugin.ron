@@ -1,7 +1,7 @@
 (
     id: "org.example.fixture",
     name: "Development fixture",
-    version: "0.1.2",
+    version: "0.1.3",
     publisher: "One More Launcher development",
     description: "Echoes query text and returns a fixed clipboard action. Not a real plugin.",
     protocol: 1,
@@ -11,6 +11,7 @@
     activation: [Explicit],
     commands: [
         (id: "schedule", title: "Open fixture", description: "Test a named entry point without search text.", mode: "schedule", global_shortcut: true),
+        (id: "grid-preview", title: "Grid preview", description: "Test a compact paged grid with synthetic data.", mode: "grid-preview", global_shortcut: true),
         (id: "agenda-preview", title: "Agenda preview", description: "Open a fictional grouped schedule for UI testing.", mode: "agenda-preview", global_shortcut: true),
     ],
     settings: [
