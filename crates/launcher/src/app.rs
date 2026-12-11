@@ -618,20 +618,15 @@ impl App {
         let WindowState::Visible(id) = self.window else { return Task::none(); };
         if !self.wants_window || self.resize_pending { return Task::none(); }
         let rich = self.plugins.active.is_some() && self.plugins.rich_view;
-        let width = if self.plugins.grid_view { window_layout::GRID_WIDTH } else if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
+        // Grid and list presentations share one dedicated workspace. A change
+        // of presentation within a command must not resize or recenter it.
+        let width = if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
         let height = if let Some(palette) = self.palette.as_ref().filter(|_| self.palette_overlay().is_none()) {
             if palette.kind == PaletteKind::Details { window_layout::RICH_HEIGHT } else { window_layout::actions(palette.choices.len(), palette.preview.is_some()) }
-        } else if self.plugins.grid_view {
-            if self.plugins.busy { return Task::none(); }
-            window_layout::GRID_HEIGHT
         } else if rich {
-            if self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) {
-                window_layout::STATUS_HEIGHT
-            } else if self.plugins.busy {
-                return Task::none();
-            } else {
-                window_layout::RICH_HEIGHT
-            }
+            if self.plugins.busy { return Task::none(); }
+            let status = self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some());
+            window_layout::rich_height(status, self.plugins.navigation.is_some())
         } else if self.plugins.active.is_some() {
             // Keep the previous size until the latest query actually settles.
             if self.plugins.busy { return Task::none(); }

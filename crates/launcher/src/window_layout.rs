@@ -5,8 +5,8 @@ pub const WIDTH: f32 = 620.0;
 pub const FULL_HEIGHT: u16 = 420;
 pub const RICH_WIDTH: f32 = 760.0;
 pub const RICH_HEIGHT: u16 = 560;
-pub const GRID_WIDTH: f32 = 420.0;
-pub const GRID_HEIGHT: u16 = 452;
+// Full-height grid lanes leave room for the header, context and footer.
+pub const GRID_CELL_HEIGHT: u16 = 54;
 pub const RICH_ROW_HEIGHT: u16 = 36;
 pub const RICH_GROUP_HEIGHT: u16 = 20;
 pub const STATUS_HEIGHT: u16 = 280;
@@ -99,6 +99,12 @@ pub fn scroll_thumb(
     let thumb = (track * visible as f32 / total as f32).clamp(12.0_f32.min(track), track);
     let top = (track - thumb) * range.start as f32 / (total - visible) as f32;
     Some((track, top, thumb))
+}
+
+/// A nested status belongs to the same dedicated workspace as its parent.
+/// Standalone status commands retain their existing compact geometry.
+pub fn rich_height(status: bool, nested: bool) -> u16 {
+    if status && !nested { STATUS_HEIGHT } else { RICH_HEIGHT }
 }
 
 pub fn applications(count: usize, scanning: bool) -> u16 {
@@ -199,6 +205,14 @@ mod tests {
         assert_eq!(menu_rows_height(1), MENU_ROW_HEIGHT);
         assert_eq!(menu_rows_height(64), menu_rows_height(VISIBLE_ROWS));
         assert!(menu_rows_height(VISIBLE_ROWS) < RICH_HEIGHT / 2);
+    }
+
+    #[test]
+    fn dedicated_views_share_geometry_including_nested_status() {
+        assert_eq!(rich_height(false, false), RICH_HEIGHT); // Grid / schedule
+        assert_eq!(rich_height(false, true), RICH_HEIGHT); // Daily schedule
+        assert_eq!(rich_height(true, true), RICH_HEIGHT); // Nested status
+        assert_eq!(rich_height(true, false), STATUS_HEIGHT); // Standalone status
     }
 
     #[test]

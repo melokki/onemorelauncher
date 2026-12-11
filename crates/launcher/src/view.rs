@@ -219,7 +219,7 @@ fn leading_label<'a>(value: &str, color: Color, muted: Color) -> Element<'a, Mes
     }
 }
 
-/// Compact host-rendered grid. Cell labels and markers are presentation only;
+/// Host-rendered grid in the shared dedicated workspace. Cell labels and markers are presentation only;
 /// both mouse and keyboard invoke the same validated result lease.
 fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id) -> Element<'a, Message> {
     let Some((reply, list, grid)) = state.reply.as_ref().and_then(|reply| {
@@ -276,13 +276,13 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
             let content = container(label).width(Length::Fill).height(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center);
             let cell_view: Element<'a, Message> = if let Some(result_id) = &cell.result_id {
-                button(content).width(Length::Fill).height(42).padding(2)
+                button(content).width(Length::Fill).height(u32::from(window_layout::GRID_CELL_HEIGHT)).padding(2)
                     .style(move |_, status| {
                         let mut style = p.result(selected, status);
                         if cell.highlighted { style.border.color = p.accent; style.border.width = 1.0; }
                         style
                     }).on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), result_id.clone()))).into()
-            } else { container(content).width(Length::Fill).height(42).into() };
+            } else { container(content).width(Length::Fill).height(u32::from(window_layout::GRID_CELL_HEIGHT)).into() };
             lane = lane.push(cell_view);
         }
         body = body.push(lane);
