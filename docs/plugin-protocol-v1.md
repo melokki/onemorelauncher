@@ -213,3 +213,16 @@ Use the development fixture's `grid-preview` command (fixture v0.1.3) to test
 this contract with 42 positions, coloured markers and synthetic pages. It
 requires no native calendar access. Activating a sample cell opens a synthetic
 list, with an explicit Back to grid result. See `just build-plugin-fixture`.
+
+### Nested queries
+
+A foreground command may use its existing `ReplaceQuery` action to enter a
+nested list or status view. Optional presentation metadata `navigation` holds
+`prefix` (1–128 bytes, no control characters) and `back_query` (at most 8192
+bytes, no control characters, must not start with the prefix). The runtime
+rejects a response unless its prefix matches the actual query. The host strips
+the prefix from the editable search field, reattaches it on edits, and replaces
+the entire query with `back_query` when the user explicitly goes Back. Filters
+belong to the nested view and are cleared when leaving it. The metadata cannot
+create result targets or change permissions. Grid and settings-info responses
+cannot carry nested navigation metadata. Omit the field for existing views.

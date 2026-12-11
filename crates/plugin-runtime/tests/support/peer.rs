@@ -45,6 +45,12 @@ fn main() -> io::Result<()> {
                 match query.mode.as_deref() {
                     Some("agenda-preview") => agenda_preview(&query),
                     Some("grid-preview") => grid_preview(&query),
+                    Some("invalid-navigation") => ResponseMessage::PresentedResults {
+                        items,
+                        presentation: ListPresentation { navigation: Some(oml_plugin_sdk::presentation::QueryNavigation {
+                            prefix: "scope:".into(), back_query: "parent".into(),
+                        }), ..Default::default() },
+                    },
                     Some("rich" | "invalid-rich") => ResponseMessage::PresentedResults {
                         items,
                         presentation: ListPresentation {

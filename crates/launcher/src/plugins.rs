@@ -9,7 +9,7 @@ use oml_platform::ipc::PluginActivation;
 use oml_plugin_runtime::{Approval, Cancellation, Package, Session};
 use oml_plugin_sdk::{
     manifest::{Capability, Lifecycle, Manifest, valid_id},
-    presentation::{Filter, ListPresentation},
+    presentation::{Filter, ListPresentation, QueryNavigation},
     protocol::{Invocation, InvocationContext, Outcome, Query, Request, RequestMessage, SearchResult, MAX_RESULTS},
     settings::Values,
 };
@@ -299,6 +299,7 @@ pub struct PluginSearch {
     pub search_placeholder: Option<String>,
     // Layout-only metadata, never a source of actionable filter targets.
     pub header_filter: Option<Filter>,
+    pub navigation: Option<QueryNavigation>,
     filters: BTreeMap<String, String>,
     restore_selection: Option<String>,
     generation: u64,
@@ -330,6 +331,7 @@ impl PluginSearch {
         self.grid_view = false;
         self.search_placeholder = None;
         self.header_filter = None;
+        self.navigation = None;
         self.pending = false;
         self.trigger = Trigger::Explicit;
         self.notice = None;
@@ -346,6 +348,9 @@ impl PluginSearch {
         let grid_view = same_view && self.grid_view;
         let placeholder = if same_view { self.search_placeholder.take() } else { None };
         let header_filter = if same_view { self.header_filter.take() } else { None };
+        let was_nested = self.navigation.is_some();
+        let navigation = self.navigation.take().filter(|navigation| same_view && navigation.matches_query(&value.query));
+        if was_nested && navigation.is_none() { self.filters.clear(); }
         let keep_worker = trigger == Trigger::Explicit && self.trigger == Trigger::Explicit
             && self.active.as_ref().is_some_and(|active| same_command(active, &value))
             && self.worker_control.is_some() && (self.reusable || self.busy);
@@ -365,6 +370,7 @@ impl PluginSearch {
         self.grid_view = grid_view;
         self.search_placeholder = placeholder;
         self.header_filter = header_filter;
+        self.navigation = navigation;
         self.active = Some(value);
         self.trigger = trigger;
         self.pending = true;
@@ -411,6 +417,8 @@ impl PluginSearch {
                     self.rich_view = reply.list.is_some();
                     self.grid_view = reply.list.as_ref().is_some_and(|list| list.grid.is_some());
                     self.search_placeholder = reply.list.as_ref().and_then(|list| list.search_placeholder.clone());
+                    self.navigation = reply.list.as_ref().and_then(|list| list.navigation.clone()).filter(|nav|
+                        self.active.as_ref().is_some_and(|active| active.command.is_some() && nav.matches_query(&active.query)));
                     self.header_filter = reply.list.as_ref().and_then(|list| {
                         (list.filters.len() == 1).then(|| list.filters[0].clone())
                     });
@@ -444,6 +452,12 @@ impl PluginSearch {
             drop(result);
         }
         self.pump(paths)
+    }
+    pub fn visible_query<'a>(&self, query: &'a str) -> &'a str {
+        self.navigation.as_ref().and_then(|nav| query.strip_prefix(&nav.prefix)).unwrap_or(query)
+    }
+    pub fn scoped_query(&self, text: String) -> String {
+        if let Some(nav) = &self.navigation { format!("{}{text}", nav.prefix) } else { text }
     }
     pub fn filters_interactive(&self) -> bool { self.reusable && !self.busy && self.active.as_ref().is_some_and(|active| active.command.is_some()) }
     pub fn select_filter(&mut self, generation: u64, id: &str, option: &str, paths: &Paths) -> Task<Message> {
@@ -886,5 +900,20 @@ mod tests {
         assert_ne!(before, state.generation());
         assert!(state.cancel.is_cancelled());
         assert!(state.active.is_none());
+    }
+}
+
+#[cfg(test)]
+mod nested_navigation_tests {
+    use super::*;
+
+    #[test]
+    fn editable_query_does_not_expose_or_overwrite_scope() {
+        let state = PluginSearch { navigation: Some(QueryNavigation {
+            prefix: "day:2026-12-11:".into(), back_query: "2026-12-11".into(),
+        }), ..Default::default() };
+        assert_eq!(state.visible_query("day:2026-12-11:meeting"), "meeting");
+        assert_eq!(state.scoped_query("other".into()), "day:2026-12-11:other");
+        assert_eq!(state.scoped_query(String::new()), "day:2026-12-11:");
     }
 }

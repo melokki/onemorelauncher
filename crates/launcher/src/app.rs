@@ -75,6 +75,7 @@ pub enum Message {
     Activate(window::Id),
     ToggleActions(window::Id),
     Escape(window::Id),
+    PluginBack(window::Id),
     ChooseAction(u64, usize),
     ClosePalette(u64),
     OverlayScrollCaptured,
@@ -1004,7 +1005,7 @@ impl App {
                 // A direct command owns its search field. Even empty text or
                 // text resembling an application query stays in that command.
                 if self.command_view.is_some() && let Some(mut value) = self.plugins.active.clone() {
-                    value.query = query;
+                    value.query = self.plugins.scoped_query(query);
                     return self.plugins.set(value, Trigger::Explicit, &self.paths);
                 }
                 let mut activation = plugins::parse_query(&query).map(|value| (value, Trigger::Explicit))
@@ -1147,8 +1148,13 @@ impl App {
                 Task::none()
             }
             Message::ToggleActions(id) if self.is_visible(id) => self.toggle_actions(),
-            Message::Escape(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
-                if self.palette.take().is_some() { operation::focus(Id::new(SEARCH_ID)) } else { self.dismiss() }
+            Message::Escape(id) | Message::PluginBack(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
+                if self.palette.take().is_some() { return operation::focus(Id::new(SEARCH_ID)); }
+                if let Some(navigation) = &self.plugins.navigation && let Some(mut value) = self.plugins.active.clone() {
+                    value.query = navigation.back_query.clone();
+                    return self.open_plugin(value);
+                }
+                self.dismiss()
             }
             Message::ClosePalette(token) if self.palette.as_ref().is_some_and(|palette| palette.token == token)
                 && matches!(self.window, WindowState::Visible(_)) => {
@@ -1256,7 +1262,7 @@ impl App {
         }
         if let Some(palette) = self.palette.as_ref().filter(|_| self.palette_overlay().is_none()) { return view::actions(palette, &self.theme, id); }
         if let Some(active) = &self.plugins.active {
-            let query = if self.command_view.is_some() { active.query.as_str() } else { self.search.query() };
+            let query = if self.command_view.is_some() { self.plugins.visible_query(&active.query) } else { self.search.query() };
             return view::plugin_search(query, &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin), self.palette_overlay());
         }
         view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_ref(), id)

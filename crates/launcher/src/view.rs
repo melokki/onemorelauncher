@@ -169,7 +169,7 @@ fn tone_color(tone: Tone, selected: bool, p: Palette) -> Color {
     }
 }
 
-fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPresentation, kind: StatusKind, generation: u64, p: Palette) -> Element<'a, Message> {
+fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPresentation, kind: StatusKind, generation: u64, p: Palette, id: iced::window::Id, nested: bool) -> Element<'a, Message> {
     let summary = list.summary.as_ref().expect("validated status summary");
     let error = kind == StatusKind::Error;
     let mut content = column![
@@ -184,8 +184,8 @@ fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPr
             .on_press(Message::PluginInvokeRow(generation, item.id.clone())));
         footer = footer.push(hint("enter", &action.label, p));
     }
-    footer = footer.push(button(hint("esc", "Dismiss", p)).padding(2)
-        .style(move |_, status| p.result(false, status)).on_press(Message::Command(Command::Close)));
+    footer = footer.push(button(hint("esc", if nested { "Back" } else { "Dismiss" }, p)).padding(2)
+        .style(move |_, status| p.result(false, status)).on_press(if nested { Message::PluginBack(id) } else { Message::Command(Command::Close) }));
     panel(column![container(content).width(Length::Fill).height(Length::Fill).align_y(iced::alignment::Vertical::Center),
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
@@ -301,13 +301,18 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
 
 fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id, menu_kind: Option<PaletteKind>) -> Element<'a, Message> {
     if !state.busy && let Some(reply) = &state.reply && let Some(list) = &reply.list && let Some(kind) = list.status {
-        return presented_status(reply, list, kind, state.generation(), p);
+        return presented_status(reply, list, kind, state.generation(), p, id, state.navigation.is_some());
     }
     let field = text_input(state.search_placeholder.as_deref().unwrap_or("Search extension…"), query)
         .id(Id::new(SEARCH_ID)).size(18).padding([8, 12])
         .width(Length::Fill).style(move |_, status| p.input(status));
     let field = if menu_kind.is_some() { field } else { field.on_input(Message::QueryChanged) };
-    let mut search_header = row![field].spacing(8).align_y(Alignment::Center);
+    let mut search_header = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
+    if state.navigation.is_some() {
+        search_header = search_header.push(button(text("‹").size(22).color(p.foreground)).padding([6, 12])
+            .style(move |_, status| p.filter_control(status)).on_press(Message::PluginBack(id)));
+    }
+    search_header = search_header.push(field);
     if let Some(filter) = &state.header_filter && let Some(control) = filter_control(filter, state, p, true) {
         search_header = search_header.push(control).push(keycap::keys("alt+down", true, p));
     }
@@ -417,7 +422,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
     let footer = if let Some(kind) = menu_kind {
         footer(p, &context, if kind == PaletteKind::Filter { "Select" } else { "Run" }, false, true, id, Message::Escape(id))
     } else {
-        footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, Message::Command(Command::Close))
+        footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, if state.navigation.is_some() { Message::PluginBack(id) } else { Message::Command(Command::Close) })
     };
     panel(column![search_header, body.height(Length::Fill), container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
@@ -530,7 +535,7 @@ fn footer<'a>(p: Palette, context: &str, primary: &str, actions: bool, navigate:
         footer = footer.push(button(hint("alt+enter", "Actions", p)).padding(2)
             .style(move |_, status| p.result(false, status)).on_press_maybe(actions.then_some(Message::ToggleActions(id))));
     }
-    footer.push(button(hint("esc", if is_palette { "Back" } else { "Dismiss" }, p)).padding(2)
+    footer.push(button(hint("esc", if is_palette || matches!(&dismiss, Message::PluginBack(_)) { "Back" } else { "Dismiss" }, p)).padding(2)
         .style(move |_, status| p.result(false, status)).on_press(dismiss)).into()
 }
 

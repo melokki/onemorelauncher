@@ -34,6 +34,23 @@ pub struct ListPresentation {
     /// A compact, non-searchable grid of existing result targets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grid: Option<GridPresentation>,
+    /// A nested search within the current command. The prefix stays out of
+    /// the editable field; Back replaces the query with the parent query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<QueryNavigation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryNavigation {
+    pub prefix: String,
+    pub back_query: String,
+}
+
+impl QueryNavigation {
+    pub fn matches_query(&self, query: &str) -> bool {
+        query.starts_with(&self.prefix)
+    }
 }
 
 /// Row-major grid; empty cells are decorative and never selectable. All
@@ -283,6 +300,13 @@ impl ListPresentation {
                 || summary.secondary.as_ref().is_some_and(|item| !text(&item.label, 128) || !text(&item.value, 512) || !optional_text(item.detail.as_deref(), 128)))
         {
             return Err("invalid presentation summary");
+        }
+        if let Some(navigation) = &self.navigation
+            && (self.grid.is_some() || self.settings_info.is_some()
+                || !text(&navigation.prefix, 128) || navigation.back_query.len() > 8192
+                || navigation.back_query.chars().any(char::is_control)
+                || navigation.matches_query(&navigation.back_query)) {
+            return Err("invalid nested query navigation");
         }
         if let Some(grid) = &self.grid {
             if self.summary.as_ref().is_none_or(|summary| summary.secondary.is_some())

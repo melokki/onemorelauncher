@@ -113,6 +113,7 @@ impl Session {
         }
         query.settings = oml_plugin_sdk::settings::resolve(&self.manifest.settings, &query.settings).map_err(invalid)?;
         let limit = query.limit;
+        let query_text = query.text.clone();
         let settings_query = self.manifest.settings_mode.is_some() && self.manifest.settings_mode == query.mode;
         let (id, message) = self.exchange(RequestMessage::Query(query), cancel)?;
         let (items, presentation) = match message {
@@ -124,6 +125,10 @@ impl Session {
         if let Some(presentation) = &presentation
             && let Err(error) = presentation.validate(&items) {
             return self.fail(invalid(error));
+        }
+        if presentation.as_ref().and_then(|list| list.navigation.as_ref())
+            .is_some_and(|navigation| !navigation.matches_query(&query_text)) {
+            return self.fail(invalid("navigation prefix does not match query"));
         }
         if presentation.as_ref().is_some_and(|list| list.settings_info.is_some()) != settings_query {
             return self.fail(invalid("unexpected settings information response"));

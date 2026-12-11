@@ -252,3 +252,12 @@ fn grid_paging_uses_the_current_result_lease_and_reuses_the_peer() {
     assert!(session.query(request("2"), &cancel).unwrap().presentation.unwrap().grid.is_some());
     assert_eq!(session.pid(), pid);
 }
+
+#[test]
+fn rejects_navigation_metadata_for_a_different_query() {
+    let fixture = Fixture::new("normal", "Session", "ClipboardWrite");
+    let mut session = fixture.start(vec![Capability::ClipboardWrite], NORMAL);
+    let request = Query { mode: Some("invalid-navigation".into()), ..query("unrelated") };
+    assert!(session.query(request, &Cancellation::default()).is_err());
+    assert_eq!(session.pid(), None);
+}

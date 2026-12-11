@@ -28,6 +28,7 @@ fn presentation() -> ListPresentation {
         details: Vec::new(),
         settings_info: None,
         grid: None,
+        navigation: None,
         filters: vec![Filter { id: "source".into(), label: "Source".into(), selected: "all".into(), options: vec![FilterOption { id: "all".into(), label: "All sources".into() }, FilterOption { id: "work".into(), label: "Work".into() }] }],
     }
 }
@@ -270,4 +271,19 @@ fn grid_rejects_bad_geometry_duplicate_targets_and_control_selection() {
     let mut list = sample_grid();
     list.grid.as_mut().unwrap().cells[0].highlighted = true;
     assert!(list.validate(&items).is_err());
+}
+
+#[test]
+fn nested_query_navigation_is_bounded_and_cannot_loop() {
+    use oml_plugin_sdk::presentation::QueryNavigation;
+    let mut list = presentation();
+    let nav = QueryNavigation { prefix: "day:2026-12-11:".into(), back_query: "2026-12-11".into() };
+    assert!(nav.matches_query("day:2026-12-11:stand-up"));
+    assert!(!nav.matches_query("day:2026-12-12:stand-up"));
+    list.navigation = Some(nav);
+    assert!(list.validate(&results()).is_ok());
+    list.navigation.as_mut().unwrap().back_query = "day:2026-12-11:".into();
+    assert!(list.validate(&results()).is_err());
+    list.navigation.as_mut().unwrap().prefix.clear();
+    assert!(list.validate(&results()).is_err());
 }
