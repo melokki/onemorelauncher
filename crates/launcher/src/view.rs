@@ -1,5 +1,6 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
 use crate::actions::{Palette as ActionPalette, PaletteKind};
+use crate::semantic_icons::semantic_icon;
 use crate::app::{Message, Notice, RICH_SCROLL_ID, SEARCH_ID};
 use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
@@ -158,15 +159,6 @@ pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
-// Host-owned semantic glyphs. No plugin-supplied paths or markup.
-fn glyph(icon: Icon) -> &'static str {
-    match icon {
-        Icon::Circle => "○", Icon::CheckCircle => "✓", Icon::Clock => "◷",
-        Icon::Calendar => "▦", Icon::People => "♙", Icon::Repeat => "↻",
-        Icon::Video => "▣", Icon::Link => "↗", Icon::Copy => "⧉", Icon::Info => "ⓘ", Icon::Warning => "!",
-    }
-}
-
 fn tone_color(tone: Tone, selected: bool, p: Palette) -> Color {
     match tone {
         Tone::Normal if selected => p.selection_text,
@@ -180,7 +172,7 @@ fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPr
     let summary = list.summary.as_ref().expect("validated status summary");
     let error = kind == StatusKind::Error;
     let mut content = column![
-        text(glyph(if error { Icon::Warning } else { Icon::Info })).size(28).color(if error { p.danger } else { p.accent_bright }),
+        semantic_icon(if error { Icon::Warning } else { Icon::Info }, if error { p.danger } else { p.accent_bright }, 28),
         text(summary.title.as_str()).size(22).color(p.foreground),
         text(summary.subtitle.as_deref().unwrap_or("")).size(14).color(p.muted),
     ].spacing(10).align_x(Alignment::Center).width(Length::Fill);
@@ -197,6 +189,11 @@ fn presented_status<'a>(reply: &'a crate::plugins::PluginReply, list: &'a ListPr
         container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
 }
 
+fn menu_icon<'a>(icon: Option<Icon>, color: Color, width: u32) -> Element<'a, Message> {
+    let content: Element<'a, Message> = icon.map_or_else(|| text("").into(), |icon| semantic_icon(icon, color, 16));
+    container(content).width(width).align_x(iced::alignment::Horizontal::Center).into()
+}
+
 fn filter_control<'a>(filter: &oml_plugin_sdk::presentation::Filter, state: &crate::plugins::PluginSearch, p: Palette, inline: bool) -> Option<Element<'a, Message>> {
     let option = filter.options.iter().find(|option| option.id == filter.selected)?;
     let label = if inline { shorten(&option.label, 22) } else { format!("{}: {}", shorten(&filter.label, 10), shorten(&option.label, 12)) };
@@ -208,13 +205,16 @@ fn filter_control<'a>(filter: &oml_plugin_sdk::presentation::Filter, state: &cra
 
 fn leading_marker<'a>(icon: Icon, marker_rgb: Option<[u8; 3]>, tone: Tone, selected: bool, p: Palette) -> Element<'a, Message> {
     let color = p.identity_marker(marker_rgb, selected, tone == Tone::Muted);
-    if matches!(icon, Icon::Circle | Icon::CheckCircle) {
-        let mark = if icon == Icon::CheckCircle { "✓" } else { "" };
-        container(text(mark).size(11).color(color)).width(18).height(18)
-            .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center)
-            .style(move |_| container::Style::default().border(Border { color, width: 1.5, radius: 9.0.into() })).into()
+    semantic_icon(icon, if marker_rgb.is_some() || matches!(icon, Icon::Circle | Icon::CheckCircle) { color } else { tone_color(tone, selected, p) }, 20)
+}
+
+// Only split a conventional time range; arbitrary plugin labels remain intact.
+fn leading_label<'a>(value: &str, color: Color, muted: Color) -> Element<'a, Message> {
+    let is_time = |s: &str| s.len() == 5 && s.as_bytes()[2] == b':' && s.bytes().enumerate().all(|(i, b)| i == 2 || b.is_ascii_digit());
+    if let Some((start, end)) = value.split_once(" – ") && is_time(start) && is_time(end) {
+        rich_text(vec![span::<(), _>(start.to_owned()).color(color), span::<(), _>(format!(" – {end}")).color(muted)]).size(12).into()
     } else {
-        text(glyph(icon)).size(18).color(if marker_rgb.is_some() { color } else { tone_color(tone, selected, p) }).into()
+        text(shorten(value, 22)).size(12).color(color).into()
     }
 }
 
@@ -237,7 +237,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
     } else if let Some(reply) = &state.reply && let Some(list) = &reply.list {
         if let Some(summary) = &list.summary {
             let mut primary = column![text(shorten(&summary.title, 38)).size(20).color(p.foreground)].spacing(3).width(Length::Fill);
-            if let Some(subtitle) = &summary.subtitle { primary = primary.push(text(shorten(subtitle, 52)).size(12).color(p.muted)); }
+            if let Some(subtitle) = &summary.subtitle { primary = primary.push(text(shorten(subtitle, 72)).size(12).color(p.muted)); }
             let mut heading = row![primary].spacing(16).align_y(Alignment::Center);
             if let Some(secondary) = &summary.secondary {
                 let mut next = column![text(shorten(&secondary.label, 25)).size(11).color(p.muted),
@@ -263,9 +263,11 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
         let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
         for (index, item) in reply.items.iter().enumerate() {
             if let Some((_, group)) = headers.iter().find(|(start, _)| *start == index) {
-                let mut heading = row![text(shorten(&group.title, 42)).size(12).color(p.foreground)].spacing(8).align_y(Alignment::Center);
+                let mut heading = row![text(shorten(&group.title, 42)).size(13).color(p.foreground)].spacing(8).align_y(Alignment::Center);
                 if let Some(subtitle) = &group.subtitle { heading = heading.push(text(shorten(subtitle, 36)).size(11).color(p.muted)); }
-                rows = rows.push(container(heading).padding([0, 8]).height(u32::from(window_layout::RICH_GROUP_HEIGHT)).align_y(iced::alignment::Vertical::Center));
+                let n = group.result_ids.len();
+                heading = heading.push(container(text(if n == 1 { "1 result".to_owned() } else { format!("{n} results") }).size(11).color(p.muted)).width(Length::Fill).align_x(iced::alignment::Horizontal::Right));
+                rows = rows.push(container(heading).width(Length::Fill).padding([0, 8]).height(u32::from(window_layout::RICH_GROUP_HEIGHT)).align_y(iced::alignment::Vertical::Center));
             }
             let selected = state.selected == index;
             let decoration = list.rows.iter().find(|row| row.result_id == item.id);
@@ -278,7 +280,8 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                 content = content.push(container(text("")).width(22));
             }
             if list.rows.iter().any(|row| row.leading_text.is_some()) {
-                content = content.push(container(text(shorten(decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or(""), 22)).size(12).color(color)).width(108));
+                let leading = decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or("");
+                content = content.push(container(leading_label(leading, color, p.muted)).width(108));
             }
             let mut labels = column![text(shorten(&item.title, 64)).size(15).color(color)].width(Length::Fill);
             if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 50)).size(11).color(p.muted)); }
@@ -287,7 +290,7 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                 for accessory in &decoration.accessories {
                     let color = tone_color(accessory.tone, selected, p);
                     let mut entry = iced::widget::Row::new().spacing(3).align_y(Alignment::Center);
-                    if let Some(icon) = accessory.icon { entry = entry.push(text(glyph(icon)).size(14).color(color)); }
+                    if let Some(icon) = accessory.icon { entry = entry.push(semantic_icon(icon, color, 14)); }
                     if let Some(value) = &accessory.text { entry = entry.push(text(shorten(value, 8)).size(11).color(color)); }
                     content = content.push(entry);
                 }
@@ -298,10 +301,11 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
         }
         if !reply.items.is_empty() {
             let generation = state.generation();
+            // Reserve a gutter; the default floating rail obscures row accessories.
             body = body.push(iced::widget::scrollable(rows)
                 .id(Id::new(RICH_SCROLL_ID))
                 .direction(iced::widget::scrollable::Direction::Vertical(
-                    iced::widget::scrollable::Scrollbar::default().width(8.0).scroller_width(4.0).margin(2.0)))
+                    iced::widget::scrollable::Scrollbar::default().width(6.0).scroller_width(4.0).margin(2.0).spacing(6.0)))
                 .width(Length::Fill).height(Length::Fill)
                 .on_scroll(move |viewport| Message::RichScrolled(id, generation, viewport.absolute_offset().y, viewport.bounds().height)));
         }
@@ -346,7 +350,7 @@ fn palette_overlay(state: &ActionPalette, p: Palette) -> Element<'_, Message> {
         let color = if selected { p.selection_text } else { p.foreground };
         let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
         if !filter {
-            content = content.push(text(state.action_icon(index).map_or("", glyph)).size(14).color(p.muted).width(18));
+            content = content.push(menu_icon(state.action_icon(index), p.muted, 18));
         }
         content = content.push(text(shorten(&state.choices[index].0, 64)).size(13).color(color).width(Length::Fill));
         if filter {
@@ -378,8 +382,7 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
     if state.kind == PaletteKind::Details && !state.fields.is_empty() {
         let mut fields = Column::new().spacing(5).width(Length::Fill);
         for field in &state.fields {
-            let icon = field.icon.map_or("", glyph);
-            fields = fields.push(row![text(icon).size(16).color(p.muted).width(22),
+            fields = fields.push(row![menu_icon(field.icon, p.muted, 22),
                 text(field.label.as_str()).size(13).color(p.muted).width(110),
                 text(field.value.as_str()).size(14).color(p.foreground).width(Length::Fill)]
                 .spacing(8).align_y(Alignment::Center));
@@ -403,7 +406,7 @@ pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme,
         let color = if selected { p.selection_text } else { p.foreground };
         let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
         if !state.fields.is_empty() {
-            content = content.push(text(state.action_icon(index).map_or("", glyph)).size(16).color(if selected { p.selection_text } else { p.muted }).width(22));
+            content = content.push(menu_icon(state.action_icon(index), if selected { p.selection_text } else { p.muted }, 22));
         }
         content = content.push(text(shorten(&state.choices[index].0, 85)).size(16).color(color).width(Length::Fill))
             .push(container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25));

@@ -3,6 +3,7 @@ mod actions;
 mod app;
 mod history;
 mod icons;
+mod semantic_icons;
 mod plugins;
 mod theme;
 mod view;
