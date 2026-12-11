@@ -67,6 +67,7 @@ pub enum Message {
     MoveUp(window::Id),
     MoveDown(window::Id),
     GridMove(window::Id, i32),
+    GridSelect(u64, String),
     GridKey(window::Id, GridControlKind),
     GridControl(u64, GridControlKind),
     Scroll(window::Id, mouse::ScrollDelta),
@@ -1159,6 +1160,10 @@ impl App {
             Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
             Message::MoveUp(id) if self.is_visible(id) => self.move_selection(-1),
             Message::MoveDown(id) if self.is_visible(id) => self.move_selection(1),
+            Message::GridSelect(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => {
+                self.plugins.select_grid_cell(generation, &id);
+                Task::none()
+            }
             Message::GridMove(id, direction) if self.is_visible(id) && self.palette.is_none() => {
                 self.plugins.move_grid_selection(true, direction);
                 Task::none()

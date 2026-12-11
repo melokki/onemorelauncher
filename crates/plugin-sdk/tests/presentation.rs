@@ -227,9 +227,9 @@ fn sample_grid() -> ListPresentation {
             headings: vec!["A".into(), "B".into(), "C".into()],
             cells: [None, Some("first"), Some("second")].into_iter().map(|id| GridCell {
                 label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
-                tone: Tone::Normal, highlighted: false, markers: Vec::new(),
+                tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None,
             }).collect(),
-            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }],
+            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }], split_preview: false,
         }),
         ..Default::default()
     }
@@ -285,5 +285,26 @@ fn nested_query_navigation_is_bounded_and_cannot_loop() {
     list.navigation.as_mut().unwrap().back_query = "day:2026-12-11:".into();
     assert!(list.validate(&results()).is_err());
     list.navigation.as_mut().unwrap().prefix.clear();
+    assert!(list.validate(&results()).is_err());
+}
+
+#[test]
+fn split_preview_is_bounded_and_cannot_create_action_targets() {
+    use oml_plugin_sdk::presentation::{GridPreview, GridPreviewRow};
+    let mut list = sample_grid();
+    let grid = list.grid.as_mut().unwrap();
+    grid.split_preview = true;
+    grid.cells[1].preview = Some(GridPreview { total: 1, summary: "1 event".into(), rows: vec![GridPreviewRow {
+        title: "Sample event".into(), subtitle: "All day".into(), marker_rgb: [1, 2, 3],
+    }] });
+    assert!(list.validate(&results()).is_ok());
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
+    let grid = list.grid.as_mut().unwrap();
+    grid.cells[0].preview = grid.cells[1].preview.clone();
+    assert!(list.validate(&results()).is_err());
+    let grid = list.grid.as_mut().unwrap();
+    grid.cells[0].preview = None;
+    grid.cells[1].preview.as_mut().unwrap().total = 6;
     assert!(list.validate(&results()).is_err());
 }

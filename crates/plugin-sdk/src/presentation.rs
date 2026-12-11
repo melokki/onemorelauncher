@@ -63,6 +63,9 @@ pub struct GridPresentation {
     pub cells: Vec<GridCell>,
     #[serde(default)]
     pub controls: Vec<GridControl>,
+    /// A read-only contextual panel; selecting cells does not invoke actions.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub split_preview: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +79,31 @@ pub struct GridCell {
     pub highlighted: bool,
     #[serde(default)]
     pub markers: Vec<[u8; 3]>,
+    /// None means preview data is unavailable, not that the cell has no events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<GridPreview>,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
+
+pub const MAX_GRID_PREVIEW_ROWS: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridPreview {
+    pub total: u32,
+    pub summary: String,
+    pub rows: Vec<GridPreviewRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridPreviewRow {
+    pub title: String,
+    pub subtitle: String,
+    pub marker_rgb: [u8; 3],
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +131,13 @@ impl GridPresentation {
         for cell in &self.cells {
             if cell.label.len() > 24 || cell.label.chars().any(char::is_control) || cell.markers.len() > 3 {
                 return Err("invalid grid cell");
+            }
+            if let Some(preview) = &cell.preview
+                && (!self.split_preview || cell.result_id.is_none()
+                    || preview.rows.len() > MAX_GRID_PREVIEW_ROWS || preview.total > 4096 || !text(&preview.summary, 80)
+                    || preview.rows.len() != (preview.total as usize).min(MAX_GRID_PREVIEW_ROWS)
+                    || preview.rows.iter().any(|row| !text(&row.title, 120) || !text(&row.subtitle, 48))) {
+                return Err("invalid grid preview");
             }
             if let Some(id) = &cell.result_id {
                 if !text(&cell.label, 24) || !targets.insert(id.as_str())

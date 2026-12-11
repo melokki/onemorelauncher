@@ -469,6 +469,15 @@ impl PluginSearch {
         self.filters.insert(id.to_owned(), option.to_owned());
         self.set(active, Trigger::Explicit, paths)
     }
+    pub fn select_grid_cell(&mut self, generation: u64, id: &str) {
+        if self.busy || !self.grid_view || generation != self.generation { return; }
+        let Some(reply) = &self.reply else { return; };
+        let Some(grid) = reply.list.as_ref().and_then(|list| list.grid.as_ref()) else { return; };
+        if grid.split_preview && grid.cells.iter().any(|cell| cell.result_id.as_deref() == Some(id))
+            && let Some(index) = reply.items.iter().position(|item| item.id == id) {
+            self.selected = index;
+        }
+    }
     pub fn move_grid_selection(&mut self, horizontal: bool, direction: i32) {
         if self.busy || !self.grid_view { return; }
         let Some(reply) = &self.reply else { return; };
@@ -568,10 +577,10 @@ mod tests {
     #[test]
     fn grid_navigation_skips_decorative_cells_and_never_selects_controls() {
         use oml_plugin_sdk::presentation::{GridCell, GridPresentation, Tone};
-        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(),
+        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(), split_preview: false,
             cells: [None, Some("a"), Some("b"), Some("c"), None, Some("d"), Some("e"), Some("f"), Some("g")]
                 .into_iter().map(|id| GridCell { label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
-                    tone: Tone::Normal, highlighted: false, markers: Vec::new() }).collect() };
+                    tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None }).collect() };
         assert_eq!(grid_neighbor(&grid, "a", true, -1), None);
         assert_eq!(grid_neighbor(&grid, "a", true, 1), Some("b"));
         assert_eq!(grid_neighbor(&grid, "b", true, 1), Some("c"));
@@ -579,6 +588,37 @@ mod tests {
         assert_eq!(grid_neighbor(&grid, "d", false, -1), Some("b"));
         assert_eq!(grid_neighbor(&grid, "g", false, 1), None);
         assert_eq!(grid_neighbor(&grid, "control", true, 1), None);
+    }
+
+    #[test]
+    fn split_grid_selection_is_local_and_generation_scoped() {
+        use oml_plugin_sdk::presentation::{GridCell, GridPresentation, Tone};
+        use oml_plugin_sdk::protocol::Action;
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut reply = empty_reply(&control, true);
+        reply.items = ["first", "second", "next"].into_iter().map(|id| SearchResult {
+            id: id.into(), title: id.into(), subtitle: None, preview: None,
+            actions: vec![Action { id: "open".into(), label: "Open".into() }],
+        }).collect();
+        reply.list.as_mut().unwrap().grid = Some(GridPresentation {
+            columns: 2, headings: Vec::new(), split_preview: true, controls: vec![],
+            cells: ["first", "second"].into_iter().map(|id| GridCell {
+                label: id.into(), result_id: Some(id.into()), tone: Tone::Normal,
+                highlighted: false, markers: Vec::new(), preview: None,
+            }).collect(),
+        });
+        let mut state = PluginSearch { grid_view: true, generation: 7, reply: Some(reply), ..Default::default() };
+        state.select_grid_cell(6, "second");
+        assert_eq!(state.selected, 0);
+        state.select_grid_cell(7, "next");
+        assert_eq!(state.selected, 0);
+        state.select_grid_cell(7, "second");
+        assert_eq!(state.selected, 1);
+        state.move_grid_selection(true, -1);
+        assert_eq!(state.selected, 0);
+        assert!(inbox.try_recv().is_err());
+        assert_eq!(state.generation(), 7);
+        assert!(state.reply.is_some());
     }
 
     #[test]

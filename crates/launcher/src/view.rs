@@ -281,7 +281,9 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
                         let mut style = p.result(selected, status);
                         if cell.highlighted { style.border.color = p.accent; style.border.width = 1.0; }
                         style
-                    }).on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), result_id.clone()))).into()
+                    }).on_press_maybe((!state.busy).then(|| if grid.split_preview {
+                        Message::GridSelect(state.generation(), result_id.clone())
+                    } else { Message::PluginInvokeRow(state.generation(), result_id.clone()) })).into()
             } else { container(content).width(Length::Fill).height(u32::from(window_layout::GRID_CELL_HEIGHT)).into() };
             lane = lane.push(cell_view);
         }
@@ -290,6 +292,41 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
     let context = state.notice.as_ref().map(|notice| notice.text()).or(summary.subtitle.as_deref()).unwrap_or("");
     let mut detail = row![text(shorten(context, 42)).size(12).color(p.muted).width(Length::Fill)].spacing(4).align_y(Alignment::Center);
     if let Some(button) = control(GridControlKind::Reset, "") { detail = detail.push(button); }
+    let body: Element<'a, Message> = if grid.split_preview {
+        let selected_cell = grid.cells.iter().find(|cell| cell.result_id.as_deref().is_some_and(|id| Some(id) == selected_id));
+        let mut preview = Column::new().spacing(10).width(Length::Fill);
+        if let Some(item) = reply.items.get(state.selected) {
+            preview = preview.push(text(shorten(&item.title, 36)).size(18).color(p.foreground));
+            if let Some(data) = selected_cell.and_then(|cell| cell.preview.as_ref()) {
+                preview = preview.push(text(shorten(&data.summary, 48)).size(12).color(p.muted));
+                preview = preview.push(container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()));
+                for entry in &data.rows {
+                    let color = p.identity_marker(Some(entry.marker_rgb), false, false);
+                    let stripe = container(text("")).width(3).height(36).style(move |_| container::Style::default()
+                        .background(color).border(Border { radius: 1.5.into(), ..Border::default() }));
+                    let labels = column![text(shorten(&entry.subtitle, 36)).size(12).color(p.muted),
+                        text(shorten(&entry.title, 32)).size(14).color(p.foreground)].spacing(2).width(Length::Fill);
+                    preview = preview.push(row![stripe, labels].spacing(8).align_y(Alignment::Center));
+                }
+                if data.total as usize > data.rows.len() {
+                    preview = preview.push(text(format!("+{} more", data.total as usize - data.rows.len())).size(12).color(p.muted));
+                }
+                if data.total > 0 && let Some(action) = item.actions.first() {
+                    preview = preview.push(button(container(text(shorten(&action.label, 32)).size(13).color(p.foreground))
+                        .width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
+                        .width(Length::Fill).padding(8).style(move |_, status| p.filter_control(status))
+                        .on_press_maybe((!state.busy).then(|| Message::PluginInvokeRow(state.generation(), item.id.clone()))));
+                }
+            } else {
+                preview = preview.push(text("Preview unavailable").size(14).color(p.muted));
+            }
+        }
+        row![container(body).width(Length::FillPortion(3)),
+            container(text("")).width(1).height(365).style(move |_| p.divider()),
+            container(iced::widget::scrollable(preview).height(365).direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::default().width(6.0).scroller_width(4.0).margin(2.0).spacing(6.0)))).width(Length::FillPortion(2))]
+            .spacing(14).into()
+    } else { body.into() };
     let primary = reply.items.get(state.selected).and_then(|item| item.actions.first()).map_or("Open", |action| action.label.as_str());
     let footer = row![text("»").size(18).color(p.accent_bright), hint("left+right+up+down", "Move", p),
         container(text("")).width(Length::Fill), hint("enter", &shorten(primary, 14), p),

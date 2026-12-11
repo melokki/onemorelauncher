@@ -148,7 +148,7 @@ fn grid_preview(query: &Query) -> ResponseMessage {
         }
         GridCell { label: result_id.as_ref().map_or_else(String::new, |_| day.to_string()),
             tone: if index % 7 >= 5 { Tone::Muted } else { Tone::Normal }, highlighted: day == 11 && page == 1,
-            markers: if result_id.is_some() && day % 3 == 0 { vec![[230, 145, 85], [100, 160, 220]] } else { Vec::new() }, result_id }
+            markers: if result_id.is_some() && day % 3 == 0 { vec![[230, 145, 85], [100, 160, 220]] } else { Vec::new() }, preview: None, result_id }
     }).collect();
     let mut controls = Vec::new();
     for (kind, id, label, target) in [
@@ -166,7 +166,7 @@ fn grid_preview(query: &Query) -> ResponseMessage {
     ResponseMessage::PresentedResults { items, presentation: ListPresentation {
         summary: Some(Summary { title: format!("Sample page {}", page + 1), subtitle: Some("Fictional grid · PgUp / PgDn".into()), secondary: None }),
         preferred_result: Some("cell-11".into()),
-        grid: Some(GridPresentation { columns: 7, headings: ["M", "T", "W", "T", "F", "S", "S"].into_iter().map(str::to_owned).collect(), cells, controls }),
+        grid: Some(GridPresentation { columns: 7, headings: ["M", "T", "W", "T", "F", "S", "S"].into_iter().map(str::to_owned).collect(), cells, controls, split_preview: false }),
         ..Default::default()
     } }
 }
