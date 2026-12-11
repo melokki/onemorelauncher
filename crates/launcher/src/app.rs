@@ -73,6 +73,7 @@ pub enum Message {
     ToggleActions(window::Id),
     Escape(window::Id),
     ChooseAction(u64, usize),
+    ClosePalette(u64),
     UrlOpened(u64, Result<(), String>),
     ActivateRow(PathBuf),
     ApplicationsLoaded(Result<(Catalogue, Duration, Instant), String>),
@@ -413,6 +414,11 @@ impl App {
         }, Message::ApplicationsLoaded)
     }
 
+    fn palette_overlay(&self) -> Option<&Palette> {
+        self.palette.as_ref().filter(|palette| self.plugins.active.is_some()
+            && self.plugins.rich_view && palette.kind.overlays_schedule())
+    }
+
     fn toggle_actions(&mut self) -> Task<Message> {
         if self.palette.take().is_some() { return operation::focus(Id::new(SEARCH_ID)); }
         if self.launching.is_some() || self.plugins.busy || self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) { return Task::none(); }
@@ -566,7 +572,7 @@ impl App {
             return if matches!(message, Message::PluginsStopped) { iced::exit() } else { Task::none() };
         }
         let had_list = self.rich_list().is_some();
-        let had_palette = self.palette.is_some();
+        let had_replacing_palette = self.palette.is_some() && self.palette_overlay().is_none();
         let had_search = self.plugins.rich_view && !self.plugins.reply.as_ref().is_some_and(|reply|
             reply.list.as_ref().is_some_and(|list| list.status.is_some()));
         let accepted_reply = matches!(&message, Message::PluginResults(generation, Ok(_)) if *generation == self.plugins.generation());
@@ -577,9 +583,9 @@ impl App {
             self.rich_viewport = window_layout::RichViewport::default();
         } else if !had_list {
             self.rich_viewport = window_layout::RichViewport { reveal_on_measure: true, restore_pending: true, ..Default::default() };
-        } else if had_palette && self.palette.is_none() {
-            // Compact menus replace the widget tree. Restore the exact previous
-            // offset after returning to the full window, not a centered page.
+        } else if had_replacing_palette && self.palette.is_none() {
+            // Only full-page Details replaces the rich list now. Restore its
+            // previous offset; overlay dismissal leaves the widget mounted.
             self.rich_viewport.restore_pending = true;
         }
         if accepted_reply && let Some(height) = self.rich_viewport.height
@@ -607,7 +613,7 @@ impl App {
         if !self.wants_window || self.resize_pending { return Task::none(); }
         let rich = self.plugins.active.is_some() && self.plugins.rich_view;
         let width = if rich { window_layout::RICH_WIDTH } else { window_layout::WIDTH };
-        let height = if let Some(palette) = &self.palette {
+        let height = if let Some(palette) = self.palette.as_ref().filter(|_| self.palette_overlay().is_none()) {
             if palette.kind == PaletteKind::Details { window_layout::RICH_HEIGHT } else { window_layout::actions(palette.choices.len(), palette.preview.is_some()) }
         } else if rich {
             if self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref()).is_some_and(|list| list.status.is_some()) {
@@ -945,7 +951,7 @@ impl App {
                         snapshot.window_focuses = snapshot.window_focuses.saturating_add(1);
                     });
                 }
-                if self.is_visible(id) {
+                if self.is_visible(id) && self.palette.is_none() {
                     operation::focus(Id::new(SEARCH_ID))
                 } else {
                     Task::none()
@@ -981,8 +987,7 @@ impl App {
                 self.reconcile()
             }
             Message::Dismiss(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => self.dismiss(),
-            Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) => {
-                self.palette = None;
+            Message::QueryChanged(query) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => {
                 #[cfg(feature = "dev-tools")]
                 { self.query_started = Some(Instant::now()); }
                 let start = (self.metrics || cfg!(feature = "dev-tools")).then(Instant::now);
@@ -1077,6 +1082,10 @@ impl App {
             },
             Message::OpenFilter(generation, id) if matches!(self.window, WindowState::Visible(_)) => self.open_filter(generation, &id),
             Message::FilterShortcut(id) if self.is_visible(id) => {
+                if self.palette.as_ref().is_some_and(|palette| palette.kind == PaletteKind::Filter) {
+                    self.palette = None;
+                    return operation::focus(Id::new(SEARCH_ID));
+                }
                 let filter = self.plugins.reply.as_ref().and_then(|reply| reply.list.as_ref())
                     .and_then(|list| list.filters.first()).map(|filter| filter.id.clone());
                 if let Some(filter) = filter { self.open_filter(self.plugins.generation(), &filter) } else { Task::none() }
@@ -1129,6 +1138,11 @@ impl App {
             Message::ToggleActions(id) if self.is_visible(id) => self.toggle_actions(),
             Message::Escape(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
                 if self.palette.take().is_some() { operation::focus(Id::new(SEARCH_ID)) } else { self.dismiss() }
+            }
+            Message::ClosePalette(token) if self.palette.as_ref().is_some_and(|palette| palette.token == token)
+                && matches!(self.window, WindowState::Visible(_)) => {
+                self.palette = None;
+                operation::focus(Id::new(SEARCH_ID))
             }
             Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
             Message::MoveUp(id) if self.is_visible(id) => self.move_selection(-1),
@@ -1216,10 +1230,10 @@ impl App {
         if self.command_view.is_some() && self.pending_activation.is_some() && self.window == WindowState::Opening(id) {
             return view::opening_command(&self.theme, id);
         }
-        if let Some(palette) = &self.palette { return view::actions(palette, &self.theme, id); }
+        if let Some(palette) = self.palette.as_ref().filter(|_| self.palette_overlay().is_none()) { return view::actions(palette, &self.theme, id); }
         if let Some(active) = &self.plugins.active {
             let query = if self.command_view.is_some() { active.query.as_str() } else { self.search.query() };
-            return view::plugin_search(query, &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin));
+            return view::plugin_search(query, &self.plugins, &self.theme, id, self.activation_index.name(&active.plugin), self.palette_overlay());
         }
         view::launcher(&self.search, &self.icons, &self.theme, self.scanning, self.launching.is_some(), self.notice.as_ref(), id)
     }

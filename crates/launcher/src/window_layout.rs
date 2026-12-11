@@ -11,6 +11,7 @@ pub const STATUS_HEIGHT: u16 = 280;
 pub const APP_ROW_HEIGHT: u16 = 40;
 pub const PLUGIN_ROW_HEIGHT: u16 = 46;
 pub const ACTION_ROW_HEIGHT: u16 = 40;
+pub const MENU_ROW_HEIGHT: u16 = 34;
 pub const RADIUS: f32 = 14.0;
 // macOS clips the native surface itself. Keep the drawn panel flush with
 // that mask; on other platforms retain the previous transparent inset.
@@ -111,6 +112,11 @@ pub fn plugin(count: usize) -> u16 {
     (158 + PLUGIN_ROW_HEIGHT * rows + ROW_GAP * (rows - 1)).max(216)
 }
 
+pub fn menu_rows_height(count: usize) -> u16 {
+    let rows = count.min(VISIBLE_ROWS) as u16;
+    MENU_ROW_HEIGHT * rows + ROW_GAP * rows.saturating_sub(1)
+}
+
 pub fn actions(count: usize, preview: bool) -> u16 {
     let rows = count.clamp(1, VISIBLE_ROWS) as u16;
     let header = if preview { 150 } else { 122 };
@@ -183,6 +189,14 @@ mod tests {
         assert!((middle - (track - thumb) / 2.0).abs() < 0.001);
         let (_, bottom, _) = scroll_thumb(116, 110..116, APP_ROW_HEIGHT).unwrap();
         assert!((bottom + thumb - track).abs() < 0.001);
+    }
+
+    #[test]
+    fn overlay_height_is_bounded_by_visible_choices() {
+        assert_eq!(menu_rows_height(0), 0);
+        assert_eq!(menu_rows_height(1), MENU_ROW_HEIGHT);
+        assert_eq!(menu_rows_height(64), menu_rows_height(VISIBLE_ROWS));
+        assert!(menu_rows_height(VISIBLE_ROWS) < RICH_HEIGHT / 2);
     }
 
     #[test]

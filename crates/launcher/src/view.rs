@@ -1,4 +1,5 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
+use crate::actions::{Palette as ActionPalette, PaletteKind};
 use crate::app::{Message, Notice, RICH_SCROLL_ID, SEARCH_ID};
 use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
@@ -102,9 +103,15 @@ pub fn opening_command(theme: &LauncherTheme, id: iced::window::Id) -> Element<'
         footer(p, "", "Open", false, false, id, Message::Command(Command::Close))], p)
 }
 
-pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>) -> Element<'a, Message> {
+pub fn plugin_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, theme: &'a LauncherTheme, id: iced::window::Id, name_hint: Option<&'a str>, overlay: Option<&'a ActionPalette>) -> Element<'a, Message> {
     let p = theme.palette;
-    if state.rich_view { return presented_search(query, state, p, id); }
+    if state.rich_view {
+        let base = presented_search(query, state, p, id, overlay.map(|menu| menu.kind));
+        // Always retain the same base widget tree, even when the popup closes.
+        let mut layers = iced::widget::stack([base]);
+        if let Some(overlay) = overlay { layers = layers.push(palette_overlay(overlay, p)); }
+        return layers.into();
+    }
     let field = text_input("Search extension…", query).id(Id::new(SEARCH_ID))
         .on_input(Message::QueryChanged).size(22).padding([12, 14]).width(Length::Fill)
         .style(move |_, status| p.input(status));
@@ -211,13 +218,14 @@ fn leading_marker<'a>(icon: Icon, marker_rgb: Option<[u8; 3]>, tone: Tone, selec
     }
 }
 
-fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id) -> Element<'a, Message> {
+fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id, menu_kind: Option<PaletteKind>) -> Element<'a, Message> {
     if !state.busy && let Some(reply) = &state.reply && let Some(list) = &reply.list && let Some(kind) = list.status {
         return presented_status(reply, list, kind, state.generation(), p);
     }
     let field = text_input(state.search_placeholder.as_deref().unwrap_or("Search extension…"), query)
-        .id(Id::new(SEARCH_ID)).on_input(Message::QueryChanged).size(18).padding([8, 12])
+        .id(Id::new(SEARCH_ID)).size(18).padding([8, 12])
         .width(Length::Fill).style(move |_, status| p.input(status));
+    let field = if menu_kind.is_some() { field } else { field.on_input(Message::QueryChanged) };
     let mut search_header = row![field].spacing(8).align_y(Alignment::Center);
     if let Some(filter) = &state.header_filter && let Some(control) = filter_control(filter, state, p, true) {
         search_header = search_header.push(control).push(keycap::keys("alt+down", true, p));
@@ -307,13 +315,63 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
     let name = state.presentation.as_ref().map_or("Extension", |value| value.name.as_str());
     let context = if state.retained_list() && let Some(notice) = &state.notice { notice.text().to_owned() }
         else if count.is_empty() { shorten(name, 22) } else { count };
-    let footer = footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, Message::Command(Command::Close));
+    let footer = if let Some(kind) = menu_kind {
+        footer(p, &context, if kind == PaletteKind::Filter { "Select" } else { "Run" }, false, true, id, Message::Escape(id))
+    } else {
+        footer(p, &context, action.as_deref().unwrap_or("Action"), !state.busy && action.is_some(), state.reply.as_ref().is_some_and(|reply| reply.items.len() > 1), id, Message::Command(Command::Close))
+    };
     panel(column![search_header, body.height(Length::Fill), container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
+}
+
+/// Keyboard-controlled menu over a still-mounted rich result list. The scrim
+/// blocks pointer and wheel events from reaching meeting rows; the reducer
+/// also rejects underlying row invocations and query edits while a menu is open.
+fn palette_overlay(state: &ActionPalette, p: Palette) -> Element<'_, Message> {
+    use iced::widget::{opaque::Opaque, stack, mouse_area};
+    let filter = state.kind == PaletteKind::Filter;
+    let mut header = column![text(if filter { format!("Choose {}", state.title.to_lowercase()) } else { "Actions".into() }).size(12).color(p.accent_bright)].spacing(4);
+    if !filter {
+        header = header.push(text(shorten(&state.title, 64)).size(16).color(p.foreground));
+        let context = if !state.fields.is_empty() {
+            state.fields.iter().take(2).map(|field| field.value.as_str()).collect::<Vec<_>>().join("  ·  ")
+        } else {
+            state.preview.as_deref().unwrap_or("").lines().take(2).collect::<Vec<_>>().join("  ·  ")
+        };
+        if !context.is_empty() { header = header.push(text(shorten(&context, 100)).size(11).color(p.muted)); }
+    }
+    let range = window_layout::action_range(state.choices.len(), state.selected);
+    let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
+    for index in range.clone() {
+        let selected = index == state.selected;
+        let color = if selected { p.selection_text } else { p.foreground };
+        let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
+        if !filter {
+            content = content.push(text(state.action_icon(index).map_or("", glyph)).size(14).color(p.muted).width(18));
+        }
+        content = content.push(text(shorten(&state.choices[index].0, 64)).size(13).color(color).width(Length::Fill));
+        if filter {
+            content = content.push(text(if state.applied_filter == Some(index) { "✓" } else { "" }).size(14).color(p.accent_bright).width(16));
+        }
+        content = content.push(container(if selected { keycap::key("enter", true, p) } else { text("").into() }).width(25));
+        rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::MENU_ROW_HEIGHT))
+            .padding([3, 7]).style(move |_, status| p.result(selected, status)).on_press(Message::ChooseAction(state.token, index)));
+    }
+    let height = window_layout::menu_rows_height(range.len());
+    let choices = container(result_viewport(rows, state.choices.len(), range, window_layout::MENU_ROW_HEIGHT, p)).height(u32::from(height));
+    let popup = Opaque::new(container(column![header, container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), choices]
+        .spacing(7)).width(if filter { 360 } else { 350 }).padding(10).style(move |_| p.surface_panel())).capture_scroll(true);
+    let positioned = container(popup).width(Length::Fill).height(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Right)
+        .align_y(if filter { iced::alignment::Vertical::Top } else { iced::alignment::Vertical::Bottom })
+        .padding(iced::Padding { top: 62.0, right: if filter { 56.0 } else { 16.0 }, bottom: 49.0, left: 16.0 });
+    let scrim = Opaque::new(mouse_area(container(text("")).width(Length::Fill).height(Length::Fill)
+        .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.16))))
+        .on_press(Message::ClosePalette(state.token))).capture_scroll(true);
+    stack([Element::from(scrim), positioned.into()]).width(Length::Fill).height(Length::Fill).into()
 }
 
 pub fn actions<'a>(state: &'a crate::actions::Palette, theme: &'a LauncherTheme, id: iced::window::Id) -> Element<'a, Message> {
     let p = theme.palette;
-    use crate::actions::PaletteKind;
     let heading = match state.kind { PaletteKind::Actions => "Actions", PaletteKind::Filter => "Choose filter", PaletteKind::Details => "Details" };
     let detail_mode = state.kind == PaletteKind::Details && !state.fields.is_empty();
     let mut header = column![text(heading).size(if detail_mode { 14 } else { 22 }).color(p.accent_bright), text(shorten(&state.title, 120)).size(if detail_mode { 23 } else { 16 }).color(p.foreground)].spacing(5);
