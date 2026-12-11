@@ -568,7 +568,16 @@ mod tests {
         let listener = primary.listener().unwrap();
         let activation = PluginActivation {
             plugin: "org.example.fixture".into(), command: None, mode: Some("workspaces".into()), query: "hello world".into(),
-            cwd: Some("/tmp/project".into()), arguments: [("pane".into(), "%12".into())].into(),
+            cwd: Some("/tmp/My Project".into()), arguments: [
+                ("pane".into(), "%12".into()),
+                ("terminal.backend".into(), "tmux".into()),
+                ("terminal.socket".into(), "/tmp/tmux-1000/default".into()),
+                ("terminal.server-pid".into(), "1234".into()),
+                ("terminal.session".into(), "$1".into()),
+                ("terminal.window".into(), "@2".into()),
+                ("terminal.pane".into(), "%12".into()),
+                ("terminal.client".into(), "/dev/pts/2".into()),
+            ].into(),
         };
         let expected = activation.clone();
         let worker = thread::spawn(move || {

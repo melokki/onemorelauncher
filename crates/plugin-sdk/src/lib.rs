@@ -7,5 +7,6 @@ pub mod manifest;
 pub mod presentation;
 pub mod protocol;
 pub mod settings;
+pub mod terminal;
 
 pub const PROTOCOL_VERSION: u32 = 1;

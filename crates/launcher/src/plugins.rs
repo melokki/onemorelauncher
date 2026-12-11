@@ -349,7 +349,8 @@ impl PluginSearch {
         // Preserve only layout hints while a replacement query is pending.
         // Old result IDs and action leases must never survive a new query.
         let same_view = self.active.as_ref().is_some_and(|active|
-            active.plugin == value.plugin && active.command == value.command && active.mode == value.mode);
+            active.plugin == value.plugin && active.command == value.command && active.mode == value.mode
+                && active.cwd == value.cwd && active.arguments == value.arguments);
         let rich_view = same_view && self.rich_view;
         let grid_view = same_view && self.grid_view;
         let placeholder = if same_view { self.search_placeholder.take() } else { None };
@@ -910,6 +911,26 @@ mod tests {
         let _ = state.results(original, Ok(empty_reply(&control, true)), &paths);
         assert!(!state.reusable && !state.busy);
         assert!(state.reply.is_none() && state.active.is_none());
+    }
+
+    #[test]
+    fn changing_terminal_target_drops_previous_view_hints() {
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut value = command_activation();
+        value.arguments.insert("terminal.pane".into(), "%1".into());
+        let mut state = PluginSearch { active: Some(value.clone()), busy: true, reusable: true,
+            worker_control: Some(control), rich_view: true, grid_view: true,
+            search_placeholder: Some("Old pane".into()), ..Default::default() };
+        let generation = state.generation();
+        value.arguments.insert("terminal.pane".into(), "%2".into());
+        let _ = state.set(value.clone(), Trigger::Explicit, &paths);
+        assert!(matches!(inbox.try_recv(), Ok(WorkerRequest::Stop)));
+        assert_ne!(state.generation(), generation);
+        assert_eq!(state.active.as_ref(), Some(&value));
+        assert!(!state.rich_view && !state.grid_view);
+        assert!(state.search_placeholder.is_none() && state.reply.is_none());
+        state.clear();
     }
 
     #[test]

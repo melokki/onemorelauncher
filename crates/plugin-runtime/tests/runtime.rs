@@ -79,6 +79,33 @@ fn rejects_unauthorized_context_and_effects() {
 }
 
 #[test]
+fn terminal_target_reaches_only_an_approved_peer_and_replaces_the_lease() {
+    use oml_plugin_sdk::terminal::TmuxTarget;
+    let fixture = Fixture::new("terminal", "Session", "InvocationContext");
+    let cancel = Cancellation::default();
+    let mut target = TmuxTarget { socket: "/tmp/tmux-1000/default".into(), server_pid: 1234,
+        client: None, session: "$1".into(), window: "@2".into(), pane: "%3".into(), cwd: "/tmp/My Project".into() };
+    let mut request = Query { mode: Some("terminal-context".into()), context: Some(target.to_invocation().unwrap()), ..query("") };
+    let mut denied = fixture.start(vec![], NORMAL);
+    assert_eq!(denied.query(request.clone(), &cancel).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    denied.shutdown().unwrap();
+    let mut session = fixture.start(vec![Capability::InvocationContext], NORMAL);
+    let first = session.query(request.clone(), &cancel).unwrap();
+    assert_eq!(first.items[0].title, "%3");
+    assert_eq!(first.items[0].subtitle.as_deref(), Some("/tmp/My Project"));
+    target.pane = "%4".into();
+    request.context = Some(target.to_invocation().unwrap());
+    let second = session.query(request.clone(), &cancel).unwrap();
+    assert_eq!(second.items[0].title, "%4");
+    let action = |query_id| Invocation { query_id, result_id: "answer".into(), action_id: "done".into() };
+    assert!(session.invoke(action(first.query_id), &cancel).is_err());
+    assert_eq!(session.invoke(action(second.query_id), &cancel).unwrap(), Outcome::Done);
+    request.context = None;
+    assert!(session.query(request, &cancel).unwrap().items.is_empty());
+    session.shutdown().unwrap();
+}
+
+#[test]
 fn wrong_handshake_is_rejected() {
     let fixture = Fixture::new("wrong", "OnDemand", "");
     assert!(Session::start(&fixture.package(), Approval { enabled: true, capabilities: vec![] }, NORMAL, &Cancellation::default()).is_err());

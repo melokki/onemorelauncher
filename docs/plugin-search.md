@@ -47,7 +47,8 @@ Context is caller supplied, not a permission grant. Context is only passed when
 both the manifest and the version-specific approval declare `InvocationContext`.
 Context is retained when editing the query in the same explicitly selected plugin
 and cleared when returning to app search or dismissing the window. Plugin ID and
-mode are visible in the results heading. No terminal-specific code is included.
+mode are visible in the results heading. The host treats terminal arguments as opaque data. See
+[terminal context](terminal-context.md) for the opt-in SDK convention.
 The CLI starts the daemon hidden if necessary and sends a bounded activation
 request to the private Unix socket. Acknowledgement means queued, not that the
 plugin successfully loaded.
@@ -90,8 +91,8 @@ editor. The clipboard action uses Iced's write task, which does not return a
 success acknowledgement. The GUI therefore says that copying was requested.
 Press Alt+Enter to open the result action palette; select the second action and verify the clipboard is unchanged. Escape returns to the same search.
 Test rapid query edits, Escape during a query, reopening with an ordinary app
-search, and CLI activation with context. The fixture accepts context but does not
-render it. `just test-plugin-search`, `just test-runtime` and `just test-sdk`
+search, and CLI activation with context. The fixture accepts context. Its `terminal-context` mode echoes a validated
+synthetic target for manual testing; normal modes do not render context. `just test-plugin-search`, `just test-runtime` and `just test-sdk`
 exercise the associated code separately.
 
 ## Scheduling and limitations

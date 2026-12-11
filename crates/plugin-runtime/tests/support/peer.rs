@@ -43,6 +43,7 @@ fn main() -> io::Result<()> {
                     actions: vec![Action { id: "copy".into(), label: "Copy".into() }, Action { id: "done".into(), label: "Finish without copying".into() }],
                 }];
                 match query.mode.as_deref() {
+                    Some("terminal-context") => terminal_context(&query),
                     Some("agenda-preview") => agenda_preview(&query),
                     Some("grid-preview") => grid_preview(&query),
                     Some("invalid-navigation") => ResponseMessage::PresentedResults {
@@ -73,6 +74,22 @@ fn main() -> io::Result<()> {
         write_frame(&mut output, &Response { id: response_id, message })?;
     }
     Ok(())
+}
+
+// Test-only echo: no terminal lookup or command execution.
+fn terminal_context(query: &Query) -> ResponseMessage {
+    use oml_plugin_sdk::terminal::TmuxTarget;
+    match TmuxTarget::from_invocation(query.context.as_ref()) {
+        Ok(Some(target)) => ResponseMessage::Results { items: vec![SearchResult {
+            id: "answer".into(), title: target.pane, subtitle: Some(target.cwd),
+            preview: Some(format!("{} · {} · {} · {}", target.socket, target.server_pid, target.session, target.window)),
+            actions: vec![Action { id: "done".into(), label: "Done".into() }],
+        }] },
+        Ok(None) => ResponseMessage::Results { items: Vec::new() },
+        Err(message) => ResponseMessage::Error {
+            code: oml_plugin_sdk::protocol::ErrorCode::InvalidRequest, message: message.into(),
+        },
+    }
 }
 
 // Fictional data only. This exercises the generic presentation contract, not

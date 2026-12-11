@@ -30,6 +30,19 @@ pub struct InvocationContext {
     pub arguments: BTreeMap<String, String>,
 }
 
+impl InvocationContext {
+    /// Protocol-level bounds; individual context conventions can require more.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.cwd.as_ref().is_some_and(|cwd| !bounded_text(cwd, 4096))
+            || self.arguments.len() > 32
+            || self.arguments.iter().any(|(key, value)| !crate::manifest::valid_id(key) || !bounded_text(value, 4096))
+        {
+            return Err("invalid invocation context");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
@@ -136,12 +149,8 @@ impl Request {
                 if q.mode.as_ref().is_some_and(|mode| !crate::manifest::valid_id(mode)) {
                     return Err("invalid query mode");
                 }
-                if let Some(context) = &q.context
-                    && (context.cwd.as_ref().is_some_and(|cwd| !bounded_text(cwd, 4096))
-                        || context.arguments.len() > 32
-                        || context.arguments.iter().any(|(key, value)| !crate::manifest::valid_id(key) || !bounded_text(value, 4096)))
-                {
-                    return Err("invalid invocation context");
+                if let Some(context) = &q.context {
+                    context.validate()?;
                 }
             }
             RequestMessage::Invoke(invocation) => {

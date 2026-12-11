@@ -226,3 +226,12 @@ the entire query with `back_query` when the user explicitly goes Back. Filters
 belong to the nested view and are cleared when leaving it. The metadata cannot
 create result targets or change permissions. Grid and settings-info responses
 cannot carry nested navigation metadata. Omit the field for existing views.
+
+### Terminal targeting (Terminal foundation)
+
+The optional `oml_plugin_sdk::terminal::TmuxTarget` helper encodes a typed
+target into the existing `InvocationContext.cwd` and `arguments` fields.
+No new protocol fields, outcomes, capabilities or lifecycle rules are added.
+The host continues to validate the generic context and enforce the existing
+`InvocationContext` grant. See [terminal context](terminal-context.md) for
+the reserved argument convention and target validation requirements.

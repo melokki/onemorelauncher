@@ -215,6 +215,23 @@ mod tests {
     }
 
     #[test]
+    fn terminal_activation_preserves_literal_context_arguments() {
+        use oml_plugin_sdk::{protocol::InvocationContext, terminal::TmuxTarget};
+        let activation = parse(&["org.onemorelauncher.terminal", "--command", "search-tabs",
+            "--cwd", "/tmp/My Project", "--arg", "terminal.backend=tmux",
+            "--arg", "terminal.socket=/tmp/tmux-1000/default", "--arg", "terminal.server-pid=1234",
+            "--arg", "terminal.session=$1", "--arg", "terminal.window=@2", "--arg", "terminal.pane=%3",
+            "--arg", "terminal.client=/dev/pts/2"]).unwrap();
+        let context = InvocationContext { cwd: activation.cwd, arguments: activation.arguments };
+        let target = TmuxTarget::from_invocation(Some(&context)).unwrap().unwrap();
+        assert_eq!(target.cwd, "/tmp/My Project");
+        assert_eq!(target.pane, "%3");
+        assert_eq!(target.session, "$1");
+        assert_eq!(target.client.as_deref(), Some("/dev/pts/2"));
+        assert!(parse(&["org.example.fixture", "--arg", "terminal.pane=%1", "--arg", "terminal.pane=%2"]).is_err());
+    }
+
+    #[test]
     fn command_and_mode_cannot_be_combined_or_repeated() {
         assert!(parse(&["org.example.agenda", "--command", "schedule", "--mode", "other"]).is_err());
         assert!(parse(&["org.example.agenda", "--command", "schedule", "--command", "today"]).is_err());
