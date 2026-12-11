@@ -212,9 +212,9 @@ fn leading_marker<'a>(icon: Icon, marker_rgb: Option<[u8; 3]>, tone: Tone, selec
 fn leading_label<'a>(value: &str, color: Color, muted: Color) -> Element<'a, Message> {
     let is_time = |s: &str| s.len() == 5 && s.as_bytes()[2] == b':' && s.bytes().enumerate().all(|(i, b)| i == 2 || b.is_ascii_digit());
     if let Some((start, end)) = value.split_once(" – ") && is_time(start) && is_time(end) {
-        rich_text(vec![span::<(), _>(start.to_owned()).color(color), span::<(), _>(format!(" – {end}")).color(muted)]).size(12).into()
+        rich_text(vec![span::<(), _>(start.to_owned()).color(color), span::<(), _>(format!(" – {end}")).color(muted)]).size(12).line_height(iced::Pixels(16.0)).into()
     } else {
-        text(shorten(value, 22)).size(12).color(color).into()
+        text(shorten(value, 22)).size(12).line_height(iced::Pixels(16.0)).color(color).into()
     }
 }
 
@@ -263,17 +263,22 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
         let mut rows = Column::new().spacing(f32::from(window_layout::ROW_GAP)).width(Length::Fill);
         for (index, item) in reply.items.iter().enumerate() {
             if let Some((_, group)) = headers.iter().find(|(start, _)| *start == index) {
-                let mut heading = row![text(shorten(&group.title, 42)).size(13).color(p.foreground)].spacing(8).align_y(Alignment::Center);
-                if let Some(subtitle) = &group.subtitle { heading = heading.push(text(shorten(subtitle, 36)).size(11).color(p.muted)); }
+                let mut heading = row![text(shorten(&group.title, 42)).size(13).line_height(iced::Pixels(16.0)).color(p.foreground)]
+                    .height(u32::from(window_layout::RICH_GROUP_HEIGHT)).spacing(8).align_y(Alignment::Center);
+                if let Some(subtitle) = &group.subtitle { heading = heading.push(text(shorten(subtitle, 36)).size(11).line_height(iced::Pixels(16.0)).color(p.muted)); }
                 let n = group.result_ids.len();
-                heading = heading.push(container(text(if n == 1 { "1 result".to_owned() } else { format!("{n} results") }).size(11).color(p.muted)).width(Length::Fill).align_x(iced::alignment::Horizontal::Right));
+                heading = heading.push(container(text(if n == 1 { "1 result".to_owned() } else { format!("{n} results") }).size(11).line_height(iced::Pixels(16.0)).color(p.muted)).width(Length::Fill).align_x(iced::alignment::Horizontal::Right));
                 rows = rows.push(container(heading).width(Length::Fill).padding([0, 8]).height(u32::from(window_layout::RICH_GROUP_HEIGHT)).align_y(iced::alignment::Vertical::Center));
             }
             let selected = state.selected == index;
             let decoration = list.rows.iter().find(|row| row.result_id == item.id);
             let tone = decoration.map_or(Tone::Normal, |row| row.tone);
             let color = tone_color(tone, selected, p);
-            let mut content = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
+            // Button padding does not center shrink-height content within the
+            // fixed row. Fill its padded interior so every lane shares the
+            // selection background's vertical center, even on one-line rows.
+            let mut content = iced::widget::Row::new().width(Length::Fill)
+                .height(Length::Fill).spacing(8).align_y(Alignment::Center);
             if let Some(icon) = decoration.and_then(|row| row.leading_icon) {
                 content = content.push(container(leading_marker(icon, decoration.and_then(|row| row.marker_rgb), tone, selected, p)).width(22).align_x(iced::alignment::Horizontal::Center));
             } else if list.rows.iter().any(|row| row.leading_icon.is_some()) {
@@ -283,17 +288,26 @@ fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch,
                 let leading = decoration.and_then(|row| row.leading_text.as_deref()).unwrap_or("");
                 content = content.push(container(leading_label(leading, color, p.muted)).width(108));
             }
-            let mut labels = column![text(shorten(&item.title, 64)).size(15).color(color)].width(Length::Fill);
-            if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 50)).size(11).color(p.muted)); }
+            let mut labels = column![text(shorten(&item.title, 64)).size(15).line_height(iced::Pixels(17.0)).color(color)].width(Length::Fill);
+            if let Some(subtitle) = &item.subtitle { labels = labels.push(text(shorten(subtitle, 50)).size(11).line_height(iced::Pixels(12.0)).color(p.muted)); }
             content = content.push(labels);
-            if let Some(decoration) = decoration {
+            if let Some(decoration) = decoration && !decoration.accessories.is_empty() {
+                let mut rail = iced::widget::Row::new().height(20).spacing(6).align_y(Alignment::Center);
                 for accessory in &decoration.accessories {
                     let color = tone_color(accessory.tone, selected, p);
-                    let mut entry = iced::widget::Row::new().spacing(3).align_y(Alignment::Center);
-                    if let Some(icon) = accessory.icon { entry = entry.push(semantic_icon(icon, color, 14)); }
-                    if let Some(value) = &accessory.text { entry = entry.push(text(shorten(value, 8)).size(11).color(color)); }
-                    content = content.push(entry);
+                    let mut entry = iced::widget::Row::new().height(20).spacing(3).align_y(Alignment::Center);
+                    if let Some(icon) = accessory.icon {
+                        entry = entry.push(container(semantic_icon(icon, color, 14))
+                            .width(20).height(20)
+                            .align_x(iced::alignment::Horizontal::Center)
+                            .align_y(iced::alignment::Vertical::Center));
+                    }
+                    if let Some(value) = &accessory.text {
+                        entry = entry.push(text(shorten(value, 8)).size(11).line_height(iced::Pixels(16.0)).color(color));
+                    }
+                    rail = rail.push(entry);
                 }
+                content = content.push(rail);
             }
             rows = rows.push(button(content).width(Length::Fill).height(u32::from(window_layout::RICH_ROW_HEIGHT)).padding([3, 8])
                 .style(move |_, status| p.result(selected, status))
