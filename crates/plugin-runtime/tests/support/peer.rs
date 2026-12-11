@@ -166,7 +166,7 @@ fn grid_preview(query: &Query) -> ResponseMessage {
     ResponseMessage::PresentedResults { items, presentation: ListPresentation {
         summary: Some(Summary { title: format!("Sample page {}", page + 1), subtitle: Some("Fictional grid · PgUp / PgDn".into()), secondary: None }),
         preferred_result: Some("cell-11".into()),
-        grid: Some(GridPresentation { columns: 7, headings: ["M", "T", "W", "T", "F", "S", "S"].into_iter().map(str::to_owned).collect(), cells, controls, split_preview: false }),
+        grid: Some(GridPresentation { columns: 7, headings: ["M", "T", "W", "T", "F", "S", "S"].into_iter().map(str::to_owned).collect(), cells, controls, split_preview: false, date_jump: None }),
         ..Default::default()
     } }
 }

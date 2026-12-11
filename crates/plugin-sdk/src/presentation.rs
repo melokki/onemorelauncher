@@ -66,7 +66,19 @@ pub struct GridPresentation {
     /// A read-only contextual panel; selecting cells does not invoke actions.
     #[serde(default, skip_serializing_if = "is_false")]
     pub split_preview: bool,
+    /// Opt in to a host-rendered Gregorian date picker. The next query is
+    /// YYYY-MM-DD in the same command; this grants no action authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_jump: Option<GridDateJump>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridDateJump {
+    pub year: u32,
+    pub month: u32,
+}
+
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +136,9 @@ impl GridPresentation {
             || (!self.headings.is_empty() && self.headings.len() != columns)
             || self.headings.iter().any(|label| !text(label, 12)) || self.controls.len() > 5 {
             return Err("invalid grid geometry");
+        }
+        if self.date_jump.is_some_and(|date| !(1..=9999).contains(&date.year) || !(1..=12).contains(&date.month)) {
+            return Err("invalid grid date jump");
         }
         let mut targets = HashSet::new();
         let mut selected = false;

@@ -35,6 +35,7 @@ impl Notice {
 }
 
 pub const SEARCH_ID: &str = "launcher-search";
+pub const GRID_JUMP_ID: &str = "grid-date-jump";
 pub const RICH_SCROLL_ID: &str = "launcher-rich-results";
 const SCAN_TTL: Duration = Duration::from_secs(30);
 
@@ -70,6 +71,13 @@ pub enum Message {
     GridSelect(u64, String),
     GridKey(window::Id, GridControlKind),
     GridControl(u64, GridControlKind),
+    GridJumpKey(window::Id),
+    GridJumpOpen(u64),
+    GridJumpInput(u64, String),
+    GridJumpYear(u64, i32),
+    GridJumpMonth(u64, u32),
+    GridJumpSubmit(u64),
+    GridJumpClose(u64),
     Scroll(window::Id, mouse::ScrollDelta),
     RichScrolled(window::Id, u64, f32, f32),
     IconLoaded(PathBuf, Duration, Result<Option<IconPixels>, String>),
@@ -481,6 +489,7 @@ impl App {
     }
 
     fn activate_plugin(&mut self, row: Option<(u64, String)>) -> Task<Message> {
+        if self.plugins.grid_jump.is_some() { return Task::none(); }
         if self.plugins.busy { return Task::none(); }
         if let Some(reply) = &self.plugins.reply {
             let index = match &row {
@@ -516,7 +525,15 @@ impl App {
         Task::none()
     }
 
+    fn submit_grid_jump(&mut self, month: Option<u32>) -> Task<Message> {
+        let Some(query) = self.plugins.grid_jump_query(month) else { return Task::none(); };
+        let Some(mut value) = self.plugins.active.clone() else { return Task::none(); };
+        value.query = query;
+        self.open_plugin(value)
+    }
+
     fn activate(&mut self) -> Task<Message> {
+        if self.plugins.grid_jump.is_some() { return self.submit_grid_jump(None); }
         if let Some(palette) = &self.palette { return self.choose_action(palette.token, palette.selected); }
         if self.plugins.active.is_some() {
             if self.rich_viewport.restore_pending { return Task::none(); }
@@ -1145,6 +1162,7 @@ impl App {
             }
             Message::ToggleActions(id) if self.is_visible(id) => self.toggle_actions(),
             Message::Escape(id) | Message::PluginBack(id) if self.is_visible(id) || self.window == WindowState::Opening(id) => {
+                if self.plugins.grid_jump.take().is_some() { return Task::none(); }
                 if self.palette.take().is_some() { return operation::focus(Id::new(SEARCH_ID)); }
                 if let Some(navigation) = &self.plugins.navigation && let Some(mut value) = self.plugins.active.clone() {
                     value.query = navigation.back_query.clone();
@@ -1160,6 +1178,38 @@ impl App {
             Message::ChooseAction(token, index) if matches!(self.window, WindowState::Visible(_)) => self.choose_action(token, index),
             Message::MoveUp(id) if self.is_visible(id) => self.move_selection(-1),
             Message::MoveDown(id) if self.is_visible(id) => self.move_selection(1),
+            Message::GridJumpKey(id) if self.is_visible(id) && self.palette.is_none() => {
+                if self.plugins.open_grid_jump() { operation::focus(Id::new(GRID_JUMP_ID)) } else { Task::none() }
+            }
+            Message::GridJumpOpen(generation) if matches!(self.window, WindowState::Visible(_))
+                && generation == self.plugins.generation() && self.palette.is_none() => {
+                if self.plugins.open_grid_jump() { operation::focus(Id::new(GRID_JUMP_ID)) } else { Task::none() }
+            }
+            Message::GridJumpInput(generation, text) if matches!(self.window, WindowState::Visible(_))
+                && generation == self.plugins.generation() && self.plugins.date_jump().is_some() => {
+                if let Some(draft) = &mut self.plugins.grid_jump {
+                    *draft = text.chars().take(48).collect();
+                }
+                Task::none()
+            }
+            Message::GridJumpYear(generation, delta) if matches!(self.window, WindowState::Visible(_))
+                && generation == self.plugins.generation() && matches!(delta, -1 | 1) => {
+                if let (Some(current), Some(draft)) = (self.plugins.date_jump(), &mut self.plugins.grid_jump)
+                    && let Some(year) = crate::grid_jump::picker_year(draft, current) {
+                    let next = (year as i32 + delta).clamp(1, 9999);
+                    *draft = format!("{next:04}");
+                }
+                operation::focus(Id::new(GRID_JUMP_ID))
+            }
+            Message::GridJumpMonth(generation, month) if matches!(self.window, WindowState::Visible(_))
+                && generation == self.plugins.generation() => self.submit_grid_jump(Some(month)),
+            Message::GridJumpSubmit(generation) if matches!(self.window, WindowState::Visible(_))
+                && generation == self.plugins.generation() => self.submit_grid_jump(None),
+            Message::GridJumpClose(generation) if matches!(self.window, WindowState::Visible(_))
+                && generation == self.plugins.generation() => {
+                self.plugins.grid_jump = None;
+                Task::none()
+            }
             Message::GridSelect(generation, id) if matches!(self.window, WindowState::Visible(_)) && self.palette.is_none() => {
                 self.plugins.select_grid_cell(generation, &id);
                 Task::none()
@@ -1288,6 +1338,7 @@ fn window_event(event: Event, _: event::Status, id: window::Id) -> Option<Messag
         Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Message::Scroll(id, delta)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::FilterShortcut(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), modifiers, repeat: false, .. }) if modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo() => Some(Message::ToggleActions(id)),
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("g") => Some(Message::GridJumpKey(id)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(key), modifiers, repeat: false, .. }) if modifiers.is_empty() && key.eq_ignore_ascii_case("t") => Some(Message::GridKey(id, GridControlKind::Reset)),
         Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key @ (Named::PageUp | Named::PageDown)), modifiers, repeat: false, .. }) if modifiers.is_empty() || (modifiers.shift() && !modifiers.alt() && !modifiers.control() && !modifiers.logo()) => {
             Some(Message::GridKey(id, match (key, modifiers.shift()) {

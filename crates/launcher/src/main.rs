@@ -2,6 +2,7 @@ mod activation;
 mod actions;
 mod app;
 mod history;
+mod grid_jump;
 mod icons;
 mod semantic_icons;
 mod plugins;

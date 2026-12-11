@@ -229,7 +229,7 @@ fn sample_grid() -> ListPresentation {
                 label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
                 tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None,
             }).collect(),
-            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }], split_preview: false,
+            controls: vec![GridControl { kind: GridControlKind::Next, result_id: "third".into() }], split_preview: false, date_jump: None,
         }),
         ..Default::default()
     }
@@ -242,6 +242,23 @@ fn compact_grid_round_trip_preserves_existing_action_targets() {
     let encoded = serde_json::to_string(&list).unwrap();
     assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
     assert!(!serde_json::to_string(&ListPresentation::default()).unwrap().contains("\"grid\""));
+}
+
+#[test]
+fn grid_date_jump_is_optional_and_validates_calendar_bounds() {
+    use oml_plugin_sdk::presentation::GridDateJump;
+    let mut list = sample_grid();
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert!(!encoded.contains("date_jump"));
+    assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
+    list.grid.as_mut().unwrap().date_jump = Some(GridDateJump { year: 2028, month: 8 });
+    assert!(list.validate(&results()).is_ok());
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
+    for (year, month) in [(0, 1), (10000, 1), (2028, 0), (2028, 13)] {
+        list.grid.as_mut().unwrap().date_jump = Some(GridDateJump { year, month });
+        assert!(list.validate(&results()).is_err());
+    }
 }
 
 #[test]

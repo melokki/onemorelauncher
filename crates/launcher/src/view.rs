@@ -1,7 +1,7 @@
 //! Layout only. All colors and reusable widget styles live in theme.rs and themes/*.toml.
 use crate::actions::{Palette as ActionPalette, PaletteKind};
 use crate::semantic_icons::semantic_icon;
-use crate::app::{Message, Notice, RICH_SCROLL_ID, SEARCH_ID};
+use crate::app::{Message, Notice, GRID_JUMP_ID, RICH_SCROLL_ID, SEARCH_ID};
 use crate::{icons::IconCache, theme::LauncherTheme, window_layout};
 use iced::widget::{Column, Id, button, column, container, image, rich_text, row, span, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
@@ -243,12 +243,21 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
             .style(move |_, status| p.filter_control(status))
             .on_press_maybe((!state.busy).then_some(Message::GridControl(state.generation(), kind))).into())
     };
-    let mut header = row![text(shorten(&summary.title, 24)).size(20).color(p.foreground).width(Length::Fill)]
+    let jump = state.date_jump();
+    let title: Element<'a, Message> = if jump.is_some() {
+        button(row![text(shorten(&summary.title, 24)).size(20).color(p.foreground),
+            text("⌄").size(17).color(p.muted)].spacing(6).align_y(Alignment::Center))
+            .padding([3, 5]).style(move |_, status| p.result(false, status))
+            .on_press(Message::GridJumpOpen(state.generation())).into()
+    } else { text(shorten(&summary.title, 24)).size(20).color(p.foreground).into() };
+    let mut header = row![container(title).width(Length::Fill)]
         .spacing(4).align_y(Alignment::Center);
     for (kind, glyph) in [(GridControlKind::PreviousLarge, "«"), (GridControlKind::Previous, "‹"),
         (GridControlKind::Next, "›"), (GridControlKind::NextLarge, "»")] {
+        if grid.date_jump.is_some() && matches!(kind, GridControlKind::PreviousLarge | GridControlKind::NextLarge) { continue; }
         if let Some(button) = control(kind, glyph) { header = header.push(button); }
     }
+    if grid.date_jump.is_some() && let Some(button) = control(GridControlKind::Reset, "") { header = header.push(button); }
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if !grid.headings.is_empty() {
         let mut headings = iced::widget::Row::new().spacing(3).width(Length::Fill);
@@ -291,7 +300,7 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
     }
     let context = state.notice.as_ref().map(|notice| notice.text()).or(summary.subtitle.as_deref()).unwrap_or("");
     let mut detail = row![text(shorten(context, 42)).size(12).color(p.muted).width(Length::Fill)].spacing(4).align_y(Alignment::Center);
-    if let Some(button) = control(GridControlKind::Reset, "") { detail = detail.push(button); }
+    if grid.date_jump.is_none() && let Some(button) = control(GridControlKind::Reset, "") { detail = detail.push(button); }
     let body: Element<'a, Message> = if grid.split_preview {
         let selected_cell = grid.cells.iter().find(|cell| cell.result_id.as_deref().is_some_and(|id| Some(id) == selected_id));
         let mut preview = Column::new().spacing(10).width(Length::Fill);
@@ -328,12 +337,72 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
             .spacing(14).into()
     } else { body.into() };
     let primary = reply.items.get(state.selected).and_then(|item| item.actions.first()).map_or("Open", |action| action.label.as_str());
-    let footer = row![text("»").size(18).color(p.accent_bright), hint("left+right+up+down", "Move", p),
-        container(text("")).width(Length::Fill), hint("enter", &shorten(primary, 14), p),
-        button(hint("esc", "Dismiss", p)).padding(2).style(move |_, status| p.result(false, status)).on_press(Message::Escape(id))]
+    let mut footer = row![text("»").size(18).color(p.accent_bright), hint("left+right+up+down", "Move", p)];
+    if grid.date_jump.is_some() { footer = footer.push(button(hint("g", "Go to", p)).padding(2)
+        .style(move |_, status| p.result(false, status)).on_press_maybe(jump.map(|_| Message::GridJumpOpen(state.generation())))); }
+    let footer = footer.push(container(text("")).width(Length::Fill)).push(hint("enter", &shorten(primary, 14), p)).push(
+        button(hint("esc", "Dismiss", p)).padding(2).style(move |_, status| p.result(false, status)).on_press(Message::Escape(id)))
         .spacing(6).align_y(Alignment::Center);
-    panel(column![header, body, detail, container(text("")).height(Length::Fill),
-        container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p)
+    let base = panel(column![header, body, detail, container(text("")).height(Length::Fill),
+        container(text("")).width(Length::Fill).height(1).style(move |_| p.divider()), footer], p);
+    let mut layers = iced::widget::stack([base]);
+    if let (Some(current), Some(draft)) = (jump, state.grid_jump.as_deref()) {
+        layers = layers.push(grid_jump_overlay(current, draft, state.generation(), p));
+    }
+    layers.into()
+}
+
+fn grid_jump_overlay<'a>(current: oml_plugin_sdk::presentation::GridDateJump, draft: &'a str,
+    generation: u64, p: Palette) -> Element<'a, Message> {
+    use iced::widget::{mouse_area, opaque, stack};
+    let year = crate::grid_jump::picker_year(draft, current);
+    let destination = crate::grid_jump::parse(draft);
+    let field = text_input("Year, month or date…", draft).id(Id::new(GRID_JUMP_ID))
+        .size(16).padding([8, 10]).width(Length::Fill).style(move |_, status| p.input(status))
+        .on_input(move |value| Message::GridJumpInput(generation, value));
+    let heading = row![text("Go to date").size(18).color(p.foreground).width(Length::Fill),
+        button(text("×").size(18).color(p.muted)).padding([2, 8]).style(move |_, status| p.result(false, status))
+            .on_press(Message::GridJumpClose(generation))].align_y(Alignment::Center);
+    let year_header = row![
+        button(text("‹").size(18).color(p.foreground)).padding([3, 10]).style(move |_, status| p.filter_control(status))
+            .on_press_maybe(year.filter(|year| *year > 1).map(|_| Message::GridJumpYear(generation, -1))),
+        container(text(year.map_or_else(|| "Invalid year".into(), |y| format!("{y:04}"))).size(15).color(p.foreground))
+            .width(Length::Fill).align_x(iced::alignment::Horizontal::Center),
+        button(text("›").size(18).color(p.foreground)).padding([3, 10]).style(move |_, status| p.filter_control(status))
+            .on_press_maybe(year.filter(|year| *year < 9999).map(|_| Message::GridJumpYear(generation, 1)))
+    ].spacing(6).align_y(Alignment::Center);
+    let mut months = Column::new().spacing(5).width(Length::Fill);
+    for (week, names) in crate::grid_jump::MONTHS.chunks(3).enumerate() {
+        let mut lane = iced::widget::Row::new().spacing(5).width(Length::Fill);
+        for (index, name) in names.iter().enumerate() {
+            let month = (week * 3 + index + 1) as u32;
+            let selected = year == Some(current.year) && month == current.month;
+            lane = lane.push(button(container(text(*name).size(14).color(if selected { p.accent_bright } else { p.foreground }))
+                .width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
+                .width(Length::Fill).height(32).padding(5).style(move |_, status| p.result(selected, status))
+                .on_press_maybe(year.map(|_| Message::GridJumpMonth(generation, month))));
+        }
+        months = months.push(lane);
+    }
+    let help = match &destination {
+        Some(date) => format!("Go to {date}"),
+        None if year.is_some() => "Choose a month or enter a full date".into(),
+        None => "Enter a valid year, month or date".into(),
+    };
+    let submit = row![text(help).size(12).color(p.muted).width(Length::Fill),
+        button(hint("enter", "Go", p)).padding(4).style(move |_, status| p.filter_control(status))
+            .on_press_maybe(destination.map(|_| Message::GridJumpSubmit(generation)))].spacing(6).align_y(Alignment::Center);
+    let popup = opaque(mouse_area(container(column![heading, field,
+        text("Examples: aug 2028 · 2020-09 · 15 sep 2020").size(11).color(p.muted),
+        year_header, months, submit].spacing(9)).width(350).padding(12).style(move |_| p.surface_panel()))
+        .on_scroll(|_| Message::OverlayScrollCaptured));
+    let scrim = opaque(mouse_area(container(text("")).width(Length::Fill).height(Length::Fill)
+        .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.16))))
+        .on_press(Message::GridJumpClose(generation)).on_scroll(|_| Message::OverlayScrollCaptured));
+    let positioned = container(popup).width(Length::Fill).height(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Left).align_y(iced::alignment::Vertical::Top)
+        .padding(iced::Padding { top: 52.0, right: 16.0, bottom: 16.0, left: 16.0 });
+    stack([scrim, positioned.into()]).width(Length::Fill).height(Length::Fill).into()
 }
 
 fn presented_search<'a>(query: &'a str, state: &'a crate::plugins::PluginSearch, p: Palette, id: iced::window::Id, menu_kind: Option<PaletteKind>) -> Element<'a, Message> {

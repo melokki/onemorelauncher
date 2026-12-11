@@ -296,6 +296,7 @@ pub struct PluginSearch {
     pub busy: bool,
     pub rich_view: bool,
     pub grid_view: bool,
+    pub grid_jump: Option<String>,
     pub search_placeholder: Option<String>,
     // Layout-only metadata, never a source of actionable filter targets.
     pub header_filter: Option<Filter>,
@@ -329,6 +330,7 @@ impl PluginSearch {
         self.presentation = None;
         self.rich_view = false;
         self.grid_view = false;
+        self.grid_jump = None;
         self.search_placeholder = None;
         self.header_filter = None;
         self.navigation = None;
@@ -339,6 +341,7 @@ impl PluginSearch {
         self.restore_selection = None;
     }
     pub fn set(&mut self, value: PluginActivation, trigger: Trigger, paths: &Paths) -> Task<Message> {
+        self.grid_jump = None;
         let cached = if self.active.as_ref().is_some_and(|active| active.plugin == value.plugin) { self.presentation.take() } else { None };
         // Preserve only layout hints while a replacement query is pending.
         // Old result IDs and action leases must never survive a new query.
@@ -469,8 +472,23 @@ impl PluginSearch {
         self.filters.insert(id.to_owned(), option.to_owned());
         self.set(active, Trigger::Explicit, paths)
     }
+    pub fn date_jump(&self) -> Option<oml_plugin_sdk::presentation::GridDateJump> {
+        if self.busy || !self.grid_view || self.active.as_ref().is_none_or(|active| active.command.is_none()) { return None; }
+        self.reply.as_ref()?.list.as_ref()?.grid.as_ref()?.date_jump
+    }
+    pub fn open_grid_jump(&mut self) -> bool {
+        if self.grid_jump.is_some() || self.date_jump().is_none() { return false; }
+        self.grid_jump = Some(String::new());
+        true
+    }
+    pub fn grid_jump_query(&self, month: Option<u32>) -> Option<String> {
+        let current = self.date_jump()?;
+        let draft = self.grid_jump.as_deref()?;
+        if let Some(month) = month { crate::grid_jump::month_query(draft, current, month) }
+        else { crate::grid_jump::parse(draft) }
+    }
     pub fn select_grid_cell(&mut self, generation: u64, id: &str) {
-        if self.busy || !self.grid_view || generation != self.generation { return; }
+        if self.busy || self.grid_jump.is_some() || !self.grid_view || generation != self.generation { return; }
         let Some(reply) = &self.reply else { return; };
         let Some(grid) = reply.list.as_ref().and_then(|list| list.grid.as_ref()) else { return; };
         if grid.split_preview && grid.cells.iter().any(|cell| cell.result_id.as_deref() == Some(id))
@@ -479,7 +497,7 @@ impl PluginSearch {
         }
     }
     pub fn move_grid_selection(&mut self, horizontal: bool, direction: i32) {
-        if self.busy || !self.grid_view { return; }
+        if self.busy || self.grid_jump.is_some() || !self.grid_view { return; }
         let Some(reply) = &self.reply else { return; };
         let Some(grid) = reply.list.as_ref().and_then(|list| list.grid.as_ref()) else { return; };
         let Some(id) = reply.items.get(self.selected).map(|item| item.id.as_str()) else { return; };
@@ -489,7 +507,7 @@ impl PluginSearch {
         }
     }
     pub fn invoke_grid_control(&mut self, generation: u64, kind: oml_plugin_sdk::presentation::GridControlKind) -> Task<Message> {
-        if self.busy || generation != self.generation { return Task::none(); }
+        if self.busy || self.grid_jump.is_some() || generation != self.generation { return Task::none(); }
         let target = self.reply.as_ref().and_then(|reply| reply.list.as_ref()).and_then(|list| list.grid.as_ref())
             .and_then(|grid| grid.controls.iter().find(|control| control.kind == kind)).map(|control| control.result_id.clone());
         target.map_or_else(Task::none, |id| self.invoke(Some((generation, id))))
@@ -506,7 +524,7 @@ impl PluginSearch {
         self.invoke_action(row, None)
     }
     pub fn invoke_action(&mut self, row: Option<(u64, String)>, action_id: Option<&str>) -> Task<Message> {
-        if self.busy { return Task::none(); }
+        if self.grid_jump.is_some() || self.busy { return Task::none(); }
         let Some(reply) = &self.reply else { return Task::none(); };
         let item = match row {
             Some((generation, id)) if generation == self.generation => reply.items.iter().find(|item| item.id == id),
@@ -577,7 +595,7 @@ mod tests {
     #[test]
     fn grid_navigation_skips_decorative_cells_and_never_selects_controls() {
         use oml_plugin_sdk::presentation::{GridCell, GridPresentation, Tone};
-        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(), split_preview: false,
+        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(), split_preview: false, date_jump: None,
             cells: [None, Some("a"), Some("b"), Some("c"), None, Some("d"), Some("e"), Some("f"), Some("g")]
                 .into_iter().map(|id| GridCell { label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
                     tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None }).collect() };
@@ -601,7 +619,7 @@ mod tests {
             actions: vec![Action { id: "open".into(), label: "Open".into() }],
         }).collect();
         reply.list.as_mut().unwrap().grid = Some(GridPresentation {
-            columns: 2, headings: Vec::new(), split_preview: true, controls: vec![],
+            columns: 2, headings: Vec::new(), split_preview: true, date_jump: None, controls: vec![],
             cells: ["first", "second"].into_iter().map(|id| GridCell {
                 label: id.into(), result_id: Some(id.into()), tone: Tone::Normal,
                 highlighted: false, markers: Vec::new(), preview: None,
@@ -666,6 +684,46 @@ mod tests {
             #[cfg(feature = "dev-tools")]
             timing: Default::default(),
         }
+    }
+
+    #[test]
+    fn date_jump_is_opt_in_and_submits_only_the_final_query() {
+        use oml_plugin_sdk::presentation::{GridDateJump, GridPresentation};
+        let paths = Paths { config: Default::default(), state: Default::default() };
+        let (control, inbox) = mpsc::sync_channel(1);
+        let mut reply = empty_reply(&control, true);
+        reply.list.as_mut().unwrap().grid = Some(GridPresentation {
+            columns: 1, headings: Vec::new(), cells: Vec::new(), controls: Vec::new(),
+            split_preview: false, date_jump: None,
+        });
+        let mut value = command_activation();
+        value.query = "2027-01-11".into();
+        let mut state = PluginSearch { active: Some(value.clone()), grid_view: true,
+            generation: 7, reply: Some(reply), reusable: true, worker_control: Some(control),
+            trigger: Trigger::Explicit, ..Default::default() };
+        assert!(!state.open_grid_jump());
+        state.reply.as_mut().unwrap().list.as_mut().unwrap().grid.as_mut().unwrap().date_jump =
+            Some(GridDateJump { year: 2027, month: 1 });
+        assert!(state.open_grid_jump());
+        state.grid_jump = Some("202x".into());
+        assert_eq!(state.grid_jump_query(None), None);
+        state.grid_jump = Some("2020".into());
+        assert_eq!(state.grid_jump_query(Some(9)).as_deref(), Some("2020-09-01"));
+        state.grid_jump = Some("aug 2028".into());
+        assert!(!state.open_grid_jump());
+        assert!(state.grid_jump.take().is_some());
+        assert_eq!(state.active.as_ref().unwrap().query, "2027-01-11");
+        assert!(state.open_grid_jump());
+        state.grid_jump = Some("aug 2028".into());
+        assert!(inbox.try_recv().is_err());
+        value.query = state.grid_jump_query(None).unwrap();
+        let _ = state.set(value.clone(), Trigger::Explicit, &paths);
+        let WorkerRequest::Query(request) = inbox.try_recv().unwrap() else { panic!("expected direct query"); };
+        assert_eq!(request.value, value);
+        assert_eq!(request.value.query, "2028-08-01");
+        assert!(state.grid_jump.is_none() && state.reply.is_none());
+        assert_eq!(state.generation(), 8);
+        assert!(inbox.try_recv().is_err());
     }
 
     #[test]
