@@ -224,7 +224,7 @@ fn sample_grid() -> ListPresentation {
         preferred_result: Some("second".into()),
         grid: Some(GridPresentation {
             columns: 3,
-            headings: vec!["A".into(), "B".into(), "C".into()],
+            headings: vec!["A".into(), "B".into(), "C".into()], row_headings: Vec::new(),
             cells: [None, Some("first"), Some("second")].into_iter().map(|id| GridCell {
                 label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
                 tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None,
@@ -242,6 +242,21 @@ fn compact_grid_round_trip_preserves_existing_action_targets() {
     let encoded = serde_json::to_string(&list).unwrap();
     assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
     assert!(!serde_json::to_string(&ListPresentation::default()).unwrap().contains("\"grid\""));
+}
+
+#[test]
+fn row_headings_are_optional_and_match_geometry() {
+    let mut list = sample_grid();
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert!(!encoded.contains("row_headings"));
+    list.grid.as_mut().unwrap().row_headings = vec!["01".into()];
+    assert!(list.validate(&results()).is_ok());
+    let encoded = serde_json::to_string(&list).unwrap();
+    assert_eq!(serde_json::from_str::<ListPresentation>(&encoded).unwrap(), list);
+    list.grid.as_mut().unwrap().row_headings.push("02".into());
+    assert!(list.validate(&results()).is_err());
+    list.grid.as_mut().unwrap().row_headings = vec!["bad\nlabel".into()];
+    assert!(list.validate(&results()).is_err());
 }
 
 #[test]

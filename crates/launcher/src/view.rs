@@ -261,6 +261,10 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if !grid.headings.is_empty() {
         let mut headings = iced::widget::Row::new().spacing(3).width(Length::Fill);
+        if !grid.row_headings.is_empty() {
+            headings = headings.push(container(text(if grid.date_jump.is_some() { "Wk" } else { "" }).size(11).color(p.muted)).width(28).height(20)
+                .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center));
+        }
         for label in &grid.headings {
             headings = headings.push(container(text(shorten(label, 6)).size(12).color(p.muted))
                 .width(Length::Fill).height(20).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center));
@@ -268,8 +272,13 @@ fn presented_grid<'a>(state: &'a crate::plugins::PluginSearch, p: Palette, id: i
         body = body.push(headings);
     }
     let selected_id = reply.items.get(state.selected).map(|item| item.id.as_str());
-    for cells in grid.cells.chunks(usize::from(grid.columns)) {
+    for (index, cells) in grid.cells.chunks(usize::from(grid.columns)).enumerate() {
         let mut lane = iced::widget::Row::new().spacing(3).width(Length::Fill);
+        if let Some(label) = grid.row_headings.get(index) {
+            lane = lane.push(container(text(shorten(label, 6)).size(11).color(p.muted)).width(28)
+                .height(u32::from(window_layout::GRID_CELL_HEIGHT))
+                .align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center));
+        }
         for cell in cells {
             let selected = cell.result_id.as_deref().is_some_and(|id| Some(id) == selected_id);
             let color = if cell.highlighted { p.accent_bright } else { tone_color(cell.tone, selected, p) };

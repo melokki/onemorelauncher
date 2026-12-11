@@ -60,6 +60,9 @@ impl QueryNavigation {
 pub struct GridPresentation {
     pub columns: u8,
     pub headings: Vec<String>,
+    /// Optional non-selectable row labels (e.g. ISO week numbers).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_headings: Vec<String>,
     pub cells: Vec<GridCell>,
     #[serde(default)]
     pub controls: Vec<GridControl>,
@@ -68,6 +71,7 @@ pub struct GridPresentation {
     pub split_preview: bool,
     /// Opt in to a host-rendered Gregorian date picker. The next query is
     /// YYYY-MM-DD in the same command; this grants no action authority.
+    /// Seven-column date grids use numeric day labels for cross-month arrows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_jump: Option<GridDateJump>,
     /// A shared status panel when cell previews are unavailable. The optional
@@ -147,7 +151,9 @@ impl GridPresentation {
         if !(1..=7).contains(&columns) || self.cells.is_empty()
             || self.cells.len() > columns * 6 || !self.cells.len().is_multiple_of(columns)
             || (!self.headings.is_empty() && self.headings.len() != columns)
-            || self.headings.iter().any(|label| !text(label, 12)) || self.controls.len() > 5 {
+            || self.headings.iter().any(|label| !text(label, 12)) || self.controls.len() > 5
+            || (!self.row_headings.is_empty() && self.row_headings.len() != self.cells.len() / columns)
+            || self.row_headings.iter().any(|label| label.len() > 12 || label.chars().any(char::is_control)) {
             return Err("invalid grid geometry");
         }
         if self.date_jump.is_some_and(|date| !(1..=9999).contains(&date.year) || !(1..=12).contains(&date.month)) {

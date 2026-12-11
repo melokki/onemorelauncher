@@ -518,7 +518,7 @@ impl App {
 
     fn move_selection(&mut self, delta: i32) -> Task<Message> {
         if let Some(palette) = &mut self.palette { palette.move_selection(delta); }
-        else if self.plugins.grid_view { self.plugins.move_grid_selection(false, delta); }
+        else if self.plugins.grid_view { return self.move_grid(false, delta); }
         else if self.plugins.active.is_some() {
             self.plugins.move_selection(delta);
             if !self.plugins.busy && let Some(target) = self.selected_reveal_offset() {
@@ -532,6 +532,13 @@ impl App {
     fn start_grid_recovery(&mut self, generation: u64) -> Task<Message> {
         self.plugins.start_grid_recovery(generation).map_or_else(Task::none, |(until, task)|
             Task::batch([task, grid_recovery_timer(until)]))
+    }
+
+    fn move_grid(&mut self, horizontal: bool, direction: i32) -> Task<Message> {
+        let Some(query) = self.plugins.move_grid_selection(horizontal, direction) else { return Task::none(); };
+        let Some(mut value) = self.plugins.active.clone() else { return Task::none(); };
+        value.query = query;
+        self.open_plugin(value)
     }
 
     fn submit_grid_jump(&mut self, month: Option<u32>) -> Task<Message> {
@@ -1246,8 +1253,7 @@ impl App {
                 Task::none()
             }
             Message::GridMove(id, direction) if self.is_visible(id) && self.palette.is_none() => {
-                self.plugins.move_grid_selection(true, direction);
-                Task::none()
+                self.move_grid(true, direction)
             }
             Message::GridKey(id, kind) if self.is_visible(id) && self.palette.is_none() => {
                 self.plugins.invoke_grid_control(self.plugins.generation(), kind)

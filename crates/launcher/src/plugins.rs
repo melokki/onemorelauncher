@@ -556,15 +556,20 @@ impl PluginSearch {
             self.selected = index;
         }
     }
-    pub fn move_grid_selection(&mut self, horizontal: bool, direction: i32) {
-        if self.busy || self.grid_jump.is_some() || !self.grid_view { return; }
-        let Some(reply) = &self.reply else { return; };
-        let Some(grid) = reply.list.as_ref().and_then(|list| list.grid.as_ref()) else { return; };
-        let Some(id) = reply.items.get(self.selected).map(|item| item.id.as_str()) else { return; };
+    pub fn move_grid_selection(&mut self, horizontal: bool, direction: i32) -> Option<String> {
+        if self.busy || self.grid_jump.is_some() || !self.grid_view { return None; }
+        let reply = self.reply.as_ref()?;
+        let grid = reply.list.as_ref()?.grid.as_ref()?;
+        let id = reply.items.get(self.selected)?.id.as_str();
         if let Some(next) = grid_neighbor(grid, id, horizontal, direction)
             && let Some(index) = reply.items.iter().position(|item| item.id == next) {
             self.selected = index;
+            return None;
         }
+        // Date grids explicitly opt into Gregorian queries through date_jump.
+        if grid.columns != 7 || self.active.as_ref().is_none_or(|active| active.command.is_none()) { return None; }
+        let cell = grid.cells.iter().find(|cell| cell.result_id.as_deref() == Some(id))?;
+        crate::grid_jump::boundary_query(grid.date_jump?, &cell.label, horizontal, direction)
     }
     pub fn invoke_grid_control(&mut self, generation: u64, kind: oml_plugin_sdk::presentation::GridControlKind) -> Task<Message> {
         if self.busy || self.grid_jump.is_some() || generation != self.generation { return Task::none(); }
@@ -655,7 +660,7 @@ mod tests {
     #[test]
     fn grid_navigation_skips_decorative_cells_and_never_selects_controls() {
         use oml_plugin_sdk::presentation::{GridCell, GridPresentation, Tone};
-        let grid = GridPresentation { columns: 3, headings: Vec::new(), controls: Vec::new(), split_preview: false, date_jump: None, recovery: None,
+        let grid = GridPresentation { columns: 3, headings: Vec::new(), row_headings: Vec::new(), controls: Vec::new(), split_preview: false, date_jump: None, recovery: None,
             cells: [None, Some("a"), Some("b"), Some("c"), None, Some("d"), Some("e"), Some("f"), Some("g")]
                 .into_iter().map(|id| GridCell { label: id.unwrap_or("").into(), result_id: id.map(str::to_owned),
                     tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None }).collect() };
@@ -679,7 +684,7 @@ mod tests {
             actions: vec![Action { id: "open".into(), label: "Open".into() }],
         }).collect();
         reply.list.as_mut().unwrap().grid = Some(GridPresentation {
-            columns: 2, headings: Vec::new(), split_preview: true, date_jump: None, recovery: None, controls: vec![],
+            columns: 2, headings: Vec::new(), row_headings: Vec::new(), split_preview: true, date_jump: None, recovery: None, controls: vec![],
             cells: ["first", "second"].into_iter().map(|id| GridCell {
                 label: id.into(), result_id: Some(id.into()), tone: Tone::Normal,
                 highlighted: false, markers: Vec::new(), preview: None,
@@ -692,7 +697,7 @@ mod tests {
         assert_eq!(state.selected, 0);
         state.select_grid_cell(7, "second");
         assert_eq!(state.selected, 1);
-        state.move_grid_selection(true, -1);
+        assert_eq!(state.move_grid_selection(true, -1), None);
         assert_eq!(state.selected, 0);
         assert!(inbox.try_recv().is_err());
         assert_eq!(state.generation(), 7);
@@ -711,7 +716,7 @@ mod tests {
             actions: vec![Action { id: action.into(), label: action.into() }],
         }).collect();
         reply.list.as_mut().unwrap().grid = Some(GridPresentation {
-            columns: 2, headings: Vec::new(), controls: Vec::new(), split_preview: true, date_jump: None,
+            columns: 2, headings: Vec::new(), row_headings: Vec::new(), controls: Vec::new(), split_preview: true, date_jump: None,
             recovery: Some(GridRecovery { title: "Access required".into(), message: "Allow access".into(), result_id: Some("access".into()) }),
             cells: ["first", "second"].into_iter().map(|id| GridCell {
                 label: id.into(), result_id: Some(id.into()), tone: Tone::Normal, highlighted: false, markers: Vec::new(), preview: None,
@@ -798,7 +803,7 @@ mod tests {
         let (control, inbox) = mpsc::sync_channel(1);
         let mut reply = empty_reply(&control, true);
         reply.list.as_mut().unwrap().grid = Some(GridPresentation {
-            columns: 1, headings: Vec::new(), cells: Vec::new(), controls: Vec::new(),
+            columns: 1, headings: Vec::new(), row_headings: Vec::new(), cells: Vec::new(), controls: Vec::new(),
             split_preview: false, date_jump: None, recovery: None,
         });
         let mut value = command_activation();
